@@ -621,7 +621,7 @@ namespace PartySoundboard
             pnlOut.Controls.Add(new Hero(16, 60, 420, p.Height - 76));
             int x = 456, fw = w - 16 - x;
             pnlOut.Controls.Add(Look.Text("Press a key. Everyone hears it.", x - 2, 90, 13.5f, Look.Head, true));
-            pnlOut.Controls.Add(Look.Para("The same sound plays on every friend's PC at once, also while you are in a game. No account needed.", x, 124, fw, 40, 9.75f, Look.Dim));
+            pnlOut.Controls.Add(Look.Para("The same sound plays on every friend's PC at once, also while you are in a game. No account needed.", x - 1, 124, fw, 40, 9.75f, Look.Dim));
             pnlOut.Controls.Add(Look.Text("Your name", x - 1, 174, 9.75f, Look.Fg, true));
             var name = new Field(x, 196, fw, 36);
             txtName = name.Box;
@@ -648,7 +648,7 @@ namespace PartySoundboard
             pnlOut.Controls.Add(join);
             pnlOut.Controls.Add(Look.Text("A code looks like K7Q2-M9XD-4PTW. Treat it like a password.", x - 1, 380, 9f, Look.Dim, false));
             pnlOut.Controls.Add(new Rule("", x, 410, fw));
-            pnlOut.Controls.Add(Look.Para("If Windows Firewall asks, allow private networks. Next time, the app goes back to your room by itself.", x, 432, fw, 40, 9f, Look.Dim));
+            pnlOut.Controls.Add(Look.Para("If Windows Firewall asks, allow private networks. Next time, the app goes back to your room by itself.", x - 1, 432, fw, 40, 9f, Look.Dim));
             p.Controls.Add(pnlOut);
 
             // in a room
