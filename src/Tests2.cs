@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Text;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -306,6 +307,25 @@ namespace PartySoundboard
         [DllImport("gdi32.dll", CharSet = CharSet.Unicode)] static extern int GetTextFaceW(IntPtr dc, int n, StringBuilder name);
         [DllImport("gdi32.dll", CharSet = CharSet.Unicode)] static extern uint GetGlyphIndicesW(IntPtr dc, string s, int n, [Out] ushort[] glyphs, uint flags);
 
+        /// White letters on black: the pixels that came out grey, white and coloured, and how far apart the colours of one are at most.
+        static int[] Edges(System.Drawing.Imaging.PixelFormat kind, Action<Bitmap> draw)
+        {
+            var n = new int[4];
+            using (var pic = new Bitmap(300, 30, kind))
+            {
+                draw(pic);
+                for (int y = 0; y < 30; y++) for (int x = 0; x < 300; x++)
+                {
+                    Color c = pic.GetPixel(x, y); int apart = Math.Max(c.R, Math.Max(c.G, c.B)) - Math.Min(c.R, Math.Min(c.G, c.B));
+                    if (apart > 0) { n[2]++; n[3] = Math.Max(n[3], apart); } else if (c.R == 255) n[1]++; else if (c.R > 0) n[0]++;
+                }
+            }
+            return n;
+        }
+
+        static string Count(int[] n) { return n[0] + " grey, " + n[1] + " white, " + n[2] + " coloured" + (n[2] > 0 ? " by up to " + n[3] : ""); }
+        static void Grey(string what, int[] n) { Ok(what + " is smooth: " + Count(n), n[0] > 100 && n[0] + n[1] > 300 && n[2] == 0); }
+
         /// The font that comes with the program is the one that is drawn, smooth and without coloured edges.
         static void FontChecks()
         {
@@ -319,18 +339,27 @@ namespace PartySoundboard
                 string none = string.Join(" ", letters.Where((c, i) => glyphs[i] == 0xFFFF).Select(c => ((int)c).ToString("X4"))); Ok(name + " has all " + letters.Length + " letters it should; not: " + none, letters.Length > 1000 && none == "");
                 SelectObject(dc, old); DeleteObject(h); DeleteDC(dc);
 
-                using (var pic = new Bitmap(300, 30))
-                using (var g = Graphics.FromImage(pic))
+                // drawn into a buffer and copied from there, as in the window; a label and a text box draw themselves
+                var rgb = System.Drawing.Imaging.PixelFormat.Format24bppRgb; var all = new Rectangle(0, 0, 300, 30); const string say = "Everyone hears it, 123";
+                Action<Bitmap, TextRenderingHint?> buffered = (pic, hint) =>
                 {
-                    g.Clear(Color.Black); Look.Draw(g, "Everyone hears it, 123", f, new Rectangle(0, 0, 300, 30), Color.White, Look.OneLine);
-                    int between = 0, full = 0, coloured = 0;
-                    for (int y = 0; y < 30; y++) for (int x = 0; x < 300; x++)
+                    using (var g = Graphics.FromImage(pic))
+                    using (var b = BufferedGraphicsManager.Current.Allocate(g, all))
                     {
-                        Color c = pic.GetPixel(x, y);
-                        if (c.R != c.G || c.G != c.B) coloured++; else if (c.R == 255) full++; else if (c.R > 0) between++;
+                        b.Graphics.Clear(Color.Black);
+                        if (hint == null) Look.Draw(b.Graphics, say, f, all, Color.White, Look.OneLine);
+                        else { b.Graphics.TextRenderingHint = hint.Value; TextRenderer.DrawText(b.Graphics, say, f, all, Color.White, Look.OneLine); }
+                        b.Render(g);
                     }
-                    Ok(name + " is smooth: " + between + " grey, " + full + " white, " + coloured + " coloured", between > 100 && full + between > 300 && coloured == 0);
+                };
+                Grey(name, Edges(rgb, pic => buffered(pic, null)));
+                using (var l = new Words { AutoSize = false, Size = all.Size, BackColor = Color.Black, ForeColor = Color.White, Font = f, Text = say }) Grey(name + " in a label", Edges(rgb, pic => l.DrawToBitmap(pic, all)));
+                using (var box = new TextBox { BorderStyle = BorderStyle.None, Width = 300, BackColor = Color.Black, ForeColor = Color.White, Font = f, Text = say })
+                {
+                    Look.Smooth(box); Grey(name + " in a text box", Edges(rgb, pic => box.DrawToBitmap(pic, new Rectangle(0, 0, box.Width, box.Height))));
                 }
+                Console.WriteLine("  " + name + " with ClearType: " + Count(Edges(rgb, pic => buffered(pic, TextRenderingHint.ClearTypeGridFit))) + "; on a picture with transparency: "
+                    + Count(Edges(System.Drawing.Imaging.PixelFormat.Format32bppArgb, pic => { using (var g = Graphics.FromImage(pic)) { g.Clear(Color.Black); Look.Draw(g, say, f, all, Color.White, Look.OneLine); } })));
                 Ok("Zoë stays in " + name, Look.For("Zoë, Łukasz, Иван", f) == f);
                 var other = Look.For("حمزة", f); Ok("other letters: " + other.Name, other.Name.StartsWith("Segoe UI") && other.Size == f.Size && Look.For("日本", f) == other && Look.For("Zoë", other) == f);
                 using (var l = new Words { Font = f, Text = "Ann" }) { l.Text = "حمزة"; bool there = l.Font == other; l.Text = "Ben"; Ok("a label changes its font and back", there && l.Font == f); }
