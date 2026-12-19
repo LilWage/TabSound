@@ -1,7 +1,8 @@
-// How every window looks: the colours, the dark window frame, and the controls that draw themselves (buttons,
-// switches, text fields). Each control keeps the behaviour of the Windows control it is made from, so the keyboard and
-// screen readers work as usual.
+// How the window looks: the darkest dark theme (black, for OLED screens) with round corners, an accent colour and a
+// second colour that can be chosen in Settings, and the controls that draw themselves. Each control keeps the behaviour
+// of the Windows control it is made from, so the keyboard and screen readers work as usual.
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
@@ -9,23 +10,109 @@ using System.Windows.Forms;
 
 namespace PartySoundboard
 {
-    /// Colours and controls that all windows share.
+    /// Two colours that go together: the accent (buttons, the chosen page) and a second one (the Tab card, sound names).
+    public class Palette
+    {
+        public readonly string Name, Note;
+        public readonly Color Acc, Sec;
+
+        public Palette(string name, string note, int acc, int sec)
+        {
+            Name = name;
+            Note = note;
+            Acc = Color.FromArgb(255, Color.FromArgb(acc));
+            Sec = Color.FromArgb(255, Color.FromArgb(sec));
+        }
+    }
+
+    /// Colours and drawing that the whole window shares.
     public static class Look
     {
-        public static readonly Color Bg = Color.FromArgb(19, 21, 26), Card = Color.FromArgb(26, 29, 36), Box = Color.FromArgb(31, 35, 43),
-            Hover = Color.FromArgb(40, 45, 55), Down = Color.FromArgb(24, 27, 33), Lip = Color.FromArgb(11, 12, 15),
-            Edge = Color.FromArgb(55, 61, 72),       // quiet lines around things that are clear without them
-            Stroke = Color.FromArgb(100, 109, 124),  // lines that must be seen (3:1 or more against Bg and Box)
-            Fg = Color.FromArgb(232, 235, 240), Dim = Color.FromArgb(138, 147, 160), Faint = Color.FromArgb(84, 91, 104),
-            Acc = Color.FromArgb(53, 208, 186), AccHover = Color.FromArgb(96, 222, 204), AccDown = Color.FromArgb(42, 182, 163),
-            Ink = Color.FromArgb(5, 20, 17), Bad = Color.FromArgb(255, 120, 110);
+        public static readonly Color Bg = Color.FromArgb(0, 0, 0), Card = Color.FromArgb(15, 16, 18),
+            Box = Color.FromArgb(43, 45, 49), Hover = Color.FromArgb(58, 60, 66), Down = Color.FromArgb(78, 80, 88),
+            Lip = Color.FromArgb(26, 27, 30),        // the side of a key, the line beside the rail, a button that can't be used
+            Edge = Color.FromArgb(34, 35, 39),       // lines between rows: the rows are clear without them
+            Stroke = Color.FromArgb(98, 101, 109),   // lines that must be seen: 3:1 or more on black and on cards
+            Off = Color.FromArgb(128, 132, 142),     // a switch that is off, a key under the mouse
+            Fg = Color.FromArgb(219, 222, 225), Head = Color.FromArgb(242, 243, 245), Soft = Color.FromArgb(181, 186, 193),
+            Dim = Color.FromArgb(155, 161, 170),     // 7:1 on cards
+            Faint = Color.FromArgb(109, 111, 120),   // only for what can't be used
+            RowHover = Color.FromArgb(30, 31, 34), RailHover = Color.FromArgb(20, 21, 23),
+            Good = Color.FromArgb(35, 165, 90), GoodText = Color.FromArgb(45, 199, 112), GoodFill = Color.FromArgb(36, 128, 70),
+            Warn = Color.FromArgb(240, 178, 50), Bad = Color.FromArgb(250, 119, 124), BadFill = Color.FromArgb(218, 55, 60),
+            BadDown = Color.FromArgb(161, 40, 40), BadSoft = Color.FromArgb(42, 20, 22);
 
-        public const float Radius = 6;
+        /// From the chosen palette; Use sets them all.
+        public static Color Acc, AccHover, AccDown, Ink, AccLight, AccSoft, AccWeak, Sec, SecLight, SecSoft;
+        public static Palette Current;
+
+        public static readonly Palette[] Palettes = {
+            new Palette("Blurple", "blurple with fuchsia", 0x5865F2, 0xEB459E),
+            new Palette("Violet", "violet with pink", 0x7C3AED, 0xF472B6),
+            new Palette("Fuchsia", "fuchsia with blurple", 0xEB459E, 0x5865F2),
+            new Palette("Ocean", "blue with sky blue", 0x1F6FEB, 0x38BDF8),
+            new Palette("Sunset", "orange with rose", 0xFF6B3D, 0xFF4D8D),
+            new Palette("Mono", "white with grey", 0xF2F3F5, 0x949BA4) };
+
+        /// After the palette changed, so everything that keeps a colour can take the new one.
+        public static event Action Changed;
+
+        public const float Radius = 8, CardRadius = 12;
+
+        static Look() { Use(Palettes[0]); }
+
+        public static Palette Find(string name)
+        {
+            foreach (var p in Palettes) if (string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)) return p;
+            return Palettes[0];
+        }
+
+        /// Everything else follows from the two colours: the text on a button is white or black, whichever can be read
+        /// better (4.5:1 or more in every palette), and the lighter and darker shades are mixed from them.
+        public static void Use(Palette p)
+        {
+            Current = p;
+            Color a = p.Acc, s = p.Sec, white = Color.FromArgb(255, 255, 255), black = Color.FromArgb(0, 0, 0);
+            double w = Contrast(a, white), b = Contrast(a, black);
+            bool whiteInk = w >= 4.5 || w > b;
+            Acc = a;
+            Ink = whiteInk ? white : black;
+            AccHover = whiteInk ? Mix(a, black, .18) : Mix(a, white, .18);
+            AccDown = whiteInk ? Mix(a, black, .32) : Mix(a, black, .1);
+            AccLight = Mix(a, white, .62);
+            AccSoft = Mix(a, black, .74);
+            AccWeak = Mix(a, black, .6);
+            Sec = s;
+            SecLight = Mix(s, white, .55);
+            SecSoft = Mix(s, black, .8);
+            if (Changed != null) Changed();
+        }
+
+        public static Color Mix(Color a, Color b, double t)
+        {
+            Func<int, int, int> m = (x, y) => (int)Math.Round(Math.Max(0, Math.Min(255, x + (y - x) * t)));
+            return Color.FromArgb(m(a.R, b.R), m(a.G, b.G), m(a.B, b.B));
+        }
+
+        static double Channel(int v) { double c = v / 255.0; return c <= 0.03928 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4); }
+        public static double Luminance(Color c) { return 0.2126 * Channel(c.R) + 0.7152 * Channel(c.G) + 0.0722 * Channel(c.B); }
+
+        public static double Contrast(Color a, Color b)
+        {
+            double x = Luminance(a), y = Luminance(b);
+            return (Math.Max(x, y) + 0.05) / (Math.Min(x, y) + 0.05);
+        }
+
+        // ---- text
+
+        public static Font Body(float size) { return new Font("Segoe UI", size); }
+        public static Font Bold(float size) { return new Font("Segoe UI Semibold", size); }
+        public static Font Mono(float size, bool bold) { return new Font("Consolas", size, bold ? FontStyle.Bold : FontStyle.Regular); }
 
         public static Label Text(string t, int x, int y, float size, Color c, bool bold)
         {
             return new Label { Text = t, Location = new Point(x, y), AutoSize = true, ForeColor = c, BackColor = Color.Transparent, UseMnemonic = false,
-                Font = new Font(bold ? "Segoe UI Semibold" : "Segoe UI", size) };
+                Font = bold ? Bold(size) : Body(size) };
         }
 
         /// Text that changes: its place and size never do; what doesn't fit ends in "…".
@@ -38,10 +125,18 @@ namespace PartySoundboard
             return l;
         }
 
+        /// Text over several lines that wraps inside its box.
+        public static Label Para(string t, int x, int y, int w, int h, float size, Color c)
+        {
+            var l = Line(x, y, w, h, size, c);
+            l.AutoEllipsis = false;
+            l.Text = t;
+            return l;
+        }
+
         public static RoundButton Btn(string t, int x, int y, int w, int h, bool strong)
         {
-            return new RoundButton { Text = t, Location = new Point(x, y), Size = new Size(w, h), Strong = strong,
-                Font = new Font(strong ? "Segoe UI Semibold" : "Segoe UI", 9.5f) };
+            return new RoundButton { Text = t, Location = new Point(x, y), Size = new Size(w, h), Strong = strong, Font = Bold(9.75f) };
         }
 
         public static void Strong(Button b, bool strong)
@@ -60,10 +155,10 @@ namespace PartySoundboard
             f.AutoScrollMinSize = new Size(0, content);
         }
 
-        public static Icon AppIcon(Size size)
+        public static System.Drawing.Icon AppIcon(Size size)
         {
             using (var f = typeof(Look).Assembly.GetManifestResourceStream("PartySoundboard.ico"))
-                return f == null ? SystemIcons.Application : new Icon(f, size);
+                return f == null ? SystemIcons.Application : new System.Drawing.Icon(f, size);
         }
 
         // ---- drawing
@@ -103,6 +198,99 @@ namespace PartySoundboard
         /// The ring that shows where the keyboard is. Only drawn after the keyboard was used, as Windows does.
         public static void Focus(Graphics g, Color c, RectangleF r, float radius) { Outline(g, c, 2, r, radius, false); }
 
+        public const TextFormatFlags OneLine = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
+
+        public static int Width(Graphics g, string t, Font f) { return TextRenderer.MeasureText(g, t, f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width; }
+
+        // the round pictures with a friend's first letter: a dark colour and a light one, the same for the same name everywhere
+        static readonly int[][] Faces = { new[] { 0x13304D, 0x8CC4FF }, new[] { 0x3D1A33, 0xFF9ED6 }, new[] { 0x173A2A, 0x86E0B0 },
+            new[] { 0x4A2A12, 0xFFB37A }, new[] { 0x3F3410, 0xF5D06B }, new[] { 0x2E1F4D, 0xC4A8FF } };
+
+        public static void Face(Graphics g, string name, bool me, RectangleF r, Font f)
+        {
+            Color bg, fg;
+            if (me) { bg = AccWeak; fg = AccLight; }
+            else
+            {
+                int h = 0;
+                foreach (char c in name) h = unchecked(h * 31 + c);
+                var pair = Faces[(h & 0x7fffffff) % Faces.Length];
+                bg = Color.FromArgb(255, Color.FromArgb(pair[0]));
+                fg = Color.FromArgb(255, Color.FromArgb(pair[1]));
+            }
+            using (var b = new SolidBrush(bg)) g.FillEllipse(b, r);
+            string letter = name.Length > 0 ? char.ToUpper(name[0]).ToString() : "?";
+            TextRenderer.DrawText(g, letter, f, Rectangle.Round(r), fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+        }
+
+        /// A small picture, drawn with lines on a grid of 24 by 24 and then made as large as size.
+        public static void Icon(Graphics g, string which, Color c, float x, float y, float size)
+        {
+            var state = g.Save();
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TranslateTransform(x, y);
+            g.ScaleTransform(size / 24f, size / 24f);
+            using (var p = new Pen(c, 2) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            using (var b = new SolidBrush(c))
+            {
+                switch (which)
+                {
+                    case "people":
+                        g.DrawEllipse(p, 5.5f, 4.5f, 7, 7);
+                        g.DrawBezier(p, 2.5f, 20, 3.1f, 16.4f, 5.7f, 14, 9, 14);
+                        g.DrawBezier(p, 9, 14, 12.3f, 14, 14.9f, 16.4f, 15.5f, 20);
+                        g.DrawArc(p, 11.67f, 4.5f, 7, 7, -76, 152);
+                        g.DrawBezier(p, 18, 14.3f, 20, 15.1f, 21.2f, 17.2f, 21.5f, 20);
+                        break;
+                    case "keys":
+                        using (var r = Round(new RectangleF(2.5f, 6, 19, 12), 2.5f)) g.DrawPath(p, r);
+                        foreach (float dx in new[] { 6.5f, 10, 14, 17.5f }) g.FillEllipse(b, dx - 1.1f, 8.9f, 2.2f, 2.2f);
+                        g.DrawLine(p, 7.5f, 14, 16.5f, 14);
+                        break;
+                    case "sliders":
+                        g.DrawLine(p, 4, 6, 13, 6); g.DrawLine(p, 17, 6, 20, 6);
+                        g.DrawLine(p, 4, 12, 7, 12); g.DrawLine(p, 11, 12, 20, 12);
+                        g.DrawLine(p, 4, 18, 15, 18); g.DrawLine(p, 19, 18, 20, 18);
+                        g.DrawEllipse(p, 13, 4, 4, 4); g.DrawEllipse(p, 7, 10, 4, 4); g.DrawEllipse(p, 15, 16, 4, 4);
+                        break;
+                    case "play":
+                        g.FillPolygon(b, new[] { new PointF(6, 3.5f), new PointF(20.5f, 12), new PointF(6, 20.5f) });
+                        break;
+                    case "trash":
+                        g.DrawLine(p, 4, 7, 20, 7);
+                        g.DrawLines(p, new[] { new PointF(9, 7), new PointF(9, 4.5f), new PointF(15, 4.5f), new PointF(15, 7) });
+                        g.DrawLines(p, new[] { new PointF(6, 7), new PointF(7, 20), new PointF(17, 20), new PointF(18, 7) });
+                        g.DrawLine(p, 10, 11, 10, 16); g.DrawLine(p, 14, 11, 14, 16);
+                        break;
+                    case "reset":
+                        g.DrawArc(p, 5, 5, 14, 14, -30, -290);
+                        g.DrawLines(p, new[] { new PointF(18.6f, 3.6f), new PointF(18.1f, 8.5f), new PointF(13.2f, 8.1f) });
+                        break;
+                    case "plus":
+                        g.DrawLine(p, 12, 5, 12, 19); g.DrawLine(p, 5, 12, 19, 12);
+                        break;
+                    case "folder":
+                        g.DrawPolygon(p, new[] { new PointF(3, 6), new PointF(9.5f, 6), new PointF(11.5f, 8), new PointF(21, 8), new PointF(21, 19), new PointF(3, 19) });
+                        break;
+                    case "check":
+                        g.DrawLines(p, new[] { new PointF(5, 12.5f), new PointF(9.5f, 17), new PointF(19, 7) });
+                        break;
+                    case "cross":
+                        g.DrawLine(p, 6, 6, 18, 18); g.DrawLine(p, 18, 6, 6, 18);
+                        break;
+                    case "upload":
+                        g.DrawLine(p, 12, 15, 12, 4); g.DrawLines(p, new[] { new PointF(7.5f, 8.5f), new PointF(12, 4), new PointF(16.5f, 8.5f) });
+                        g.DrawLines(p, new[] { new PointF(4, 15), new PointF(4, 20), new PointF(20, 20), new PointF(20, 15) });
+                        break;
+                    case "wave":
+                        float[] h = { 1, 5, 10, 4, 13, 7, 3, 9, 1 };
+                        for (int i = 0; i < h.Length; i++) g.DrawLine(p, 1 + i * 2.75f, 12 - h[i], 1 + i * 2.75f, 12 + h[i]);
+                        break;
+                }
+            }
+            g.Restore(state);
+        }
+
         // ---- the window frame
 
         [DllImport("dwmapi.dll")]
@@ -110,15 +298,14 @@ namespace PartySoundboard
         [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
         static extern int SetWindowTheme(IntPtr hwnd, string app, string list);
 
-        /// A dark title bar (Windows 10 1809 and later), in the window's own colour with round corners on Windows 11.
-        /// Older Windows keeps its usual frame.
+        /// A black title bar (Windows 10 1809 and later) with round corners on Windows 11. Older Windows keeps its usual frame.
         public static void Frame(Form f)
         {
             try
             {
                 int on = 1;
                 if (DwmSetWindowAttribute(f.Handle, 20, ref on, 4) != 0) DwmSetWindowAttribute(f.Handle, 19, ref on, 4); // 19: before Windows 10 2004
-                int round = 2, border = Colorref(Edge), caption = Colorref(Bg), text = Colorref(Fg);
+                int round = 2, border = Colorref(Color.FromArgb(38, 39, 43)), caption = Colorref(Bg), text = Colorref(Head);
                 DwmSetWindowAttribute(f.Handle, 33, ref round, 4);
                 DwmSetWindowAttribute(f.Handle, 34, ref border, 4);
                 DwmSetWindowAttribute(f.Handle, 35, ref caption, 4);
@@ -135,11 +322,15 @@ namespace PartySoundboard
     /// A button in the app's own look: round corners, and a look for hover, pressed, disabled and keyboard focus.
     public class RoundButton : Button
     {
-        public enum Kinds { Plain, Key, Play, Clear }
+        /// Plain: grey. Key: a key on a keyboard. Play, Clear, Reset: only a symbol. Warn: turns red under the mouse.
+        /// Cell: only text, like a cell of a table, that is clickable.
+        public enum Kinds { Plain, Key, Play, Clear, Reset, Warn, Cell }
 
         static ToolTip tip;
-        bool strong, over, down, empty, lit, clipped;
+        static readonly Font small = Look.Body(9f);
+        bool strong, over, down, empty, lit, clipped, secEdge;
         Kinds kind;
+        string icon, note = "";
 
         public RoundButton()
         {
@@ -149,17 +340,16 @@ namespace PartySoundboard
             UseMnemonic = false;
             Cursor = Cursors.Hand;
             BackColor = Color.Transparent; // the corners show what is behind
-            ForeColor = Look.Fg;
+            ForeColor = Look.Head;
         }
 
         /// Filled with the accent colour: the main thing to do.
         public bool Strong
         {
             get { return strong; }
-            set { strong = value; ForeColor = value ? Look.Ink : Look.Fg; Invalidate(); }
+            set { strong = value; ForeColor = Look.Head; Invalidate(); }
         }
 
-        /// Drawn as a key on a keyboard, or as a play or clear symbol.
         public Kinds Kind { get { return kind; } set { if (kind != value) { kind = value; Invalidate(); } } }
 
         /// Nothing chosen yet: a dashed outline instead of a filled button.
@@ -167,6 +357,15 @@ namespace PartySoundboard
 
         /// Outlined in the accent colour, e.g. while it waits for a key.
         public bool Lit { get { return lit; } set { if (lit != value) { lit = value; Invalidate(); } } }
+
+        /// A key drawn with the second colour around it: Tab.
+        public bool SecondEdge { get { return secEdge; } set { if (secEdge != value) { secEdge = value; Invalidate(); } } }
+
+        /// A symbol before the text (a name for Look.Icon).
+        public string Icon { get { return icon; } set { if (icon != value) { icon = value; Invalidate(); } } }
+
+        /// Quieter text after the text: the file of a sound, or "always here" after Tab.
+        public string Note { get { return note; } set { value = value ?? ""; if (note != value) { note = value; Invalidate(); } } }
 
         protected override void OnMouseEnter(EventArgs e)
         {
@@ -197,121 +396,157 @@ namespace PartySoundboard
             base.OnPaintBackground(e); // what is behind the round corners
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
+            if (kind == Kinds.Key) { PaintKey(g); return; }
+            if (kind == Kinds.Play || kind == Kinds.Clear || kind == Kinds.Reset) { PaintSymbol(g); return; }
+
+            var all = new RectangleF(0, 0, Width, Height);
             var r = new RectangleF(0.5f, 0.5f, Width - 1, Height - 1);
-            bool on = Enabled, focus = Focused && ShowFocusCues;
-            Color text = on ? ForeColor : Look.Faint;
-            int lip = 0;
-
-            if (!on && kind != Kinds.Key && !strong)
+            bool on = Enabled;
+            Color text = !on ? Look.Faint : strong ? Look.Ink : ForeColor;
+            if (empty && !lit)
             {
-                // nothing to do here: only a faint outline
-                Look.Outline(g, Look.Box, 1, r, Look.Radius, false);
+                if (on && (over || down)) Look.Fill(g, Look.RowHover, r, Look.Radius);
+                Look.Outline(g, over ? Look.Off : Look.Stroke, 1, r, Look.Radius, true);
+                if (on) text = over ? Look.Soft : Look.Dim;
             }
-            else if (empty && !lit)
+            else if (kind == Kinds.Cell)
             {
-                if (over || down) Look.Fill(g, down ? Look.Down : Look.Box, r, Look.Radius);
-                Look.Outline(g, over ? Look.Dim : Look.Stroke, 1, r, Look.Radius, !over);
+                if (on && (over || down)) Look.Fill(g, down ? Look.Hover : Look.RowHover, all, Look.Radius);
+                if (lit) Look.Outline(g, Look.Acc, 1.5f, r, Look.Radius, false);
             }
-            else if (strong)
+            else if (!on) Look.Fill(g, Look.Lip, all, Look.Radius);
+            else if (strong) Look.Fill(g, down ? Look.AccDown : over ? Look.AccHover : Look.Acc, all, Look.Radius);
+            else if (kind == Kinds.Warn)
             {
-                Look.Fill(g, !on ? Look.Box : down ? Look.AccDown : over ? Look.AccHover : Look.Acc, new RectangleF(0, 0, Width, Height), Look.Radius + .5f);
-                if (!on) text = Look.Dim;
-            }
-            else if (kind == Kinds.Key)
-            {
-                // a key: its top, and below it the side, which gets shorter while it is pressed
-                lip = down ? 1 : 3;
-                Look.Fill(g, Look.Lip, new RectangleF(0, 0, Width, Height), Look.Radius + .5f);
-                var top = new RectangleF(0.5f, 0.5f + (3 - lip), Width - 1, Height - 4);
-                Look.Fill(g, over ? Look.Hover : Look.Box, top, Look.Radius);
-                Look.Outline(g, lit ? Look.Acc : Look.Edge, lit ? 1.5f : 1, top, Look.Radius, false);
+                Look.Fill(g, down ? Look.BadDown : over ? Look.BadFill : Look.Box, all, Look.Radius);
+                if (over || down) text = Color.White;
             }
             else
             {
-                Look.Fill(g, down ? Look.Down : over ? Look.Hover : Look.Box, r, Look.Radius);
-                Look.Outline(g, lit ? Look.Acc : over ? Look.Stroke : Look.Edge, lit ? 1.5f : 1, r, Look.Radius, false);
+                Look.Fill(g, down ? Look.Down : over ? Look.Hover : Look.Box, all, Look.Radius);
+                if (lit) Look.Outline(g, Look.Acc, 1.5f, r, Look.Radius, false);
             }
 
-            if (kind == Kinds.Play || kind == Kinds.Clear) Symbol(g, !on ? Look.Faint : !over ? Look.Fg : kind == Kinds.Play ? Look.Acc : Look.Bad);
-            else
-            {
-                bool cap = lip > 0;
-                var box = new Rectangle(0, cap ? 3 - lip - 1 : 0, Width, Height - (cap ? 3 : 0));
-                bool left = TextAlign == ContentAlignment.MiddleLeft;
-                if (left) { box.X += 10; box.Width -= 18; } else { box.X += 4; box.Width -= 8; }
-                var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding
-                    | (left ? TextFormatFlags.Left : TextFormatFlags.HorizontalCenter) | (AutoEllipsis ? TextFormatFlags.EndEllipsis : 0);
-                TextRenderer.DrawText(g, Text, Font, box, text, flags);
-                clipped = AutoEllipsis && TextRenderer.MeasureText(g, Text, Font, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width > box.Width;
-            }
+            // a symbol and the text, in the middle, or at the left for a cell
+            bool left = TextAlign == ContentAlignment.MiddleLeft || kind == Kinds.Cell;
+            int pad = left ? 10 : 8, iconW = icon != null ? 14 + 7 : 0;
+            int textW = TextRenderer.MeasureText(g, Text, Font, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width;
+            int noteW = note != "" ? Look.Width(g, note, small) + 8 : 0;
+            int room = Width - 2 * pad - iconW;
+            int x = left ? pad : Math.Max(pad, (Width - iconW - Math.Min(room, textW)) / 2);
+            if (icon != null) { Look.Icon(g, icon, text, x, (Height - 14) / 2f, 14); x += iconW; }
+            int w = Math.Min(textW, room);
+            clipped = textW > room;
+            TextRenderer.DrawText(g, Text, Font, new Rectangle(x, 0, w + 1, Height), text, Look.OneLine | (AutoEllipsis ? 0 : TextFormatFlags.EndEllipsis));
+            if (noteW > 0 && x + w + 8 < Width - pad)
+                TextRenderer.DrawText(g, note, small, new Rectangle(x + w + 8, 0, Width - pad - (x + w + 8), Height), on ? Look.Dim : Look.Faint, Look.OneLine);
 
-            if (focus) Look.Focus(g, strong ? Look.Ink : Look.Acc, new RectangleF(2, 2, Width - 4, Height - 4), Look.Radius - 1.5f);
+            if (Focused && ShowFocusCues) Look.Focus(g, strong ? Look.Head : Look.Acc, new RectangleF(1.5f, 1.5f, Width - 3, Height - 3), Look.Radius - 1);
         }
 
-        /// ▶ or ✕, drawn instead of written, so they are sharp and large enough.
-        void Symbol(Graphics g, Color c)
+        /// A key: as wide as its name, black with an edge and a darker bottom, like a key cap.
+        void PaintKey(Graphics g)
         {
-            float x = Width / 2f, y = Height / 2f;
-            if (kind == Kinds.Play)
+            bool on = Enabled;
+            int textW = TextRenderer.MeasureText(g, Text, Font, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width;
+            float w = Math.Min(Width - 1, Math.Max(40, textW + 14)), h = Math.Min(Height - 2, 26), y = (Height - h) / 2f;
+            var chip = new RectangleF(0.5f, y + 0.5f, w - 1, h - 1);
+            Color text = !on ? Look.Faint : ForeColor;
+            if (empty && !lit)
             {
-                var t = new[] { new PointF(x - 3.5f, y - 5.5f), new PointF(x + 5.5f, y), new PointF(x - 3.5f, y + 5.5f) };
-                using (var b = new SolidBrush(c)) g.FillPolygon(b, t);
-                using (var p = new Pen(c, 1.5f) { LineJoin = LineJoin.Round }) g.DrawPolygon(p, t);
-                return;
+                if (on && (over || down)) Look.Fill(g, Look.RowHover, chip, 6);
+                Look.Outline(g, over ? Look.Off : Look.Stroke, 1, chip, 6, true);
             }
-            using (var p = new Pen(c, 1.7f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            else
             {
-                g.DrawLine(p, x - 4.5f, y - 4.5f, x + 4.5f, y + 4.5f);
-                g.DrawLine(p, x + 4.5f, y - 4.5f, x - 4.5f, y + 4.5f);
+                Look.Fill(g, Look.Bg, chip, 6);
+                using (var p = Look.Round(chip, 6))
+                using (var b = new SolidBrush(Look.Lip))
+                {
+                    g.SetClip(p);
+                    g.FillRectangle(b, 0, chip.Bottom - (down ? 1 : 2.5f), w, 3);
+                    g.ResetClip();
+                }
+                Color edge = lit ? Look.Acc : secEdge ? Look.Sec : over ? Look.Off : Look.Hover;
+                Look.Outline(g, edge, lit ? 1.5f : 1, chip, 6, false);
             }
+            TextRenderer.DrawText(g, Text, Font, new Rectangle(0, (int)y + (down ? 1 : 0), (int)w, (int)h - 1), text,
+                TextFormatFlags.HorizontalCenter | Look.OneLine);
+            clipped = textW + 14 > Width;
+            if (note != "") TextRenderer.DrawText(g, note, small, new Rectangle((int)w + 10, 0, Width - (int)w - 10, Height), Look.Dim, Look.OneLine);
+            if (Focused && ShowFocusCues) Look.Focus(g, Look.Acc, RectangleF.Inflate(chip, 2.5f, 2.5f), 8);
+        }
+
+        /// ▶, a bin or ↺: only a symbol, with a round light under the mouse.
+        void PaintSymbol(Graphics g)
+        {
+            bool on = Enabled, bad = kind == Kinds.Clear;
+            var r = new RectangleF(0, 0, Width, Height);
+            if (on && (over || down)) Look.Fill(g, bad ? Look.BadSoft : Look.RowHover, r, Look.Radius);
+            Color c = !on ? Look.Faint : over && bad ? Look.Bad : over ? Look.Head : Look.Soft;
+            float size = (kind == Kinds.Play ? 14 : 16) * (down ? .88f : 1);
+            Look.Icon(g, kind == Kinds.Play ? "play" : bad ? "trash" : "reset", c, (Width - size) / 2f, (Height - size) / 2f, size);
+            if (Focused && ShowFocusCues) Look.Focus(g, Look.Acc, new RectangleF(1.5f, 1.5f, Width - 3, Height - 3), Look.Radius - 1);
         }
     }
 
-    /// An on/off switch, as in the Windows settings. It is still a CheckBox, for the keyboard and screen readers.
+    /// An on/off switch with its name and a line about it, as a row of the settings. It is still a CheckBox, for the
+    /// keyboard and screen readers, and the whole row can be clicked.
     public class Toggle : CheckBox
     {
-        const int TrackW = 36, TrackH = 18, TrackX = 2, TextX = 48;
+        const int TrackW = 40, TrackH = 24;
+        static readonly Font small = Look.Body(9f);
+        readonly string note;
         bool over;
 
-        public Toggle(string text, int x, int y, bool on)
+        public Toggle(string text, string note, int x, int y, int w, bool on)
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             AutoSize = false;
             UseMnemonic = false;
             Cursor = Cursors.Hand;
-            ForeColor = Look.Fg;
-            Font = new Font("Segoe UI", 10f);
+            ForeColor = Look.Head;
+            Font = Look.Body(9.75f);
             Text = text;
+            this.note = note ?? "";
+            AccessibleDescription = this.note;
             Checked = on;
             Location = new Point(x, y);
-            Size = new Size(TextX + TextRenderer.MeasureText(text, Font, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width + 4, 22);
+            Size = new Size(w, this.note == "" ? 40 : 56);
         }
 
         protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); over = true; Invalidate(); }
         protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); over = false; Invalidate(); }
+        protected override void OnCheckedChanged(EventArgs e) { base.OnCheckedChanged(e); Invalidate(); }
+
+        public static void Switch(Graphics g, RectangleF track, bool on, bool over)
+        {
+            Color fill = on ? Look.GoodFill : Look.Off;
+            if (over) fill = Look.Mix(fill, Color.White, .12);
+            Look.Fill(g, fill, track, track.Height / 2);
+            float k = track.Height - 6, kx = on ? track.Right - 3 - k : track.X + 3, ky = track.Y + 3;
+            using (var b = new SolidBrush(Color.White)) g.FillEllipse(b, kx, ky, k, k);
+            float s = k * .62f;
+            Look.Icon(g, on ? "check" : "cross", on ? Look.GoodFill : Look.Off, kx + (k - s) / 2, ky + (k - s) / 2, s);
+        }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
             g.Clear(BackColor);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            float top = (Height - TrackH) / 2f;
-            var track = new RectangleF(TrackX, top, TrackW, TrackH);
-            float knob = over ? 14 : 12, cx = Checked ? track.Right - TrackH / 2f : track.X + TrackH / 2f, cy = top + TrackH / 2f;
-            if (Checked) Look.Fill(g, over ? Look.AccHover : Look.Acc, track, TrackH / 2f);
-            else
-            {
-                Look.Fill(g, over ? Look.Hover : Look.Box, track, TrackH / 2f);
-                Look.Outline(g, over ? Look.Dim : Look.Stroke, 1, new RectangleF(track.X + .5f, track.Y + .5f, track.Width - 1, track.Height - 1), TrackH / 2f, false);
-            }
-            using (var b = new SolidBrush(Checked ? Look.Ink : over ? Look.Fg : Look.Dim)) g.FillEllipse(b, cx - knob / 2, cy - knob / 2, knob, knob);
-            if (Focused && ShowFocusCues) Look.Focus(g, Look.Acc, RectangleF.Inflate(track, 2, 2), TrackH / 2f + 2);
-            TextRenderer.DrawText(g, Text, Font, new Rectangle(TextX, 0, Width - TextX, Height), Enabled ? ForeColor : Look.Dim,
-                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+            var track = new RectangleF(Width - 12 - TrackW, (Height - TrackH) / 2f, TrackW, TrackH);
+            Switch(g, track, Checked, over);
+            if (Focused && ShowFocusCues) Look.Focus(g, Look.Acc, RectangleF.Inflate(track, 3, 3), TrackH / 2f + 3);
+            int textW = Width - TrackW - 36;
+            Color c = Enabled ? ForeColor : Look.Faint;
+            if (note == "") { TextRenderer.DrawText(g, Text, Font, new Rectangle(12, 0, textW, Height), c, Look.OneLine); return; }
+            TextRenderer.DrawText(g, Text, Font, new Rectangle(12, 9, textW, 20), c, Look.OneLine);
+            TextRenderer.DrawText(g, note, small, new Rectangle(12, 29, textW, 18), Look.Dim, Look.OneLine);
         }
     }
 
-    /// A text box in a round frame. The line along its bottom turns to the accent colour while one types in it.
+    /// A text box in a round black frame. The frame turns to the accent colour while one types in it.
     public class Field : Control
     {
         public readonly TextBox Box;
@@ -324,11 +559,10 @@ namespace PartySoundboard
             TabStop = false;
             Location = new Point(x, y);
             Size = new Size(w, h);
-            BackColor = Look.Bg;
             Cursor = Cursors.IBeam;
-            Box = new TextBox { BorderStyle = BorderStyle.None, BackColor = Look.Box, ForeColor = Look.Fg, Font = new Font("Segoe UI", 11f) };
-            Box.Location = new Point(10, (h - Box.Height) / 2);
-            Box.Width = w - 20;
+            Box = new TextBox { BorderStyle = BorderStyle.None, BackColor = Look.Bg, ForeColor = Look.Head, Font = Look.Body(10.5f) };
+            Box.Location = new Point(12, (h - Box.Height) / 2);
+            Box.Width = w - 24;
             Box.GotFocus += (s, e) => Invalidate();
             Box.LostFocus += (s, e) => Invalidate();
             Box.MouseEnter += (s, e) => Hover(true);
@@ -347,18 +581,285 @@ namespace PartySoundboard
             var g = e.Graphics;
             g.Clear(BackColor);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            var r = new RectangleF(0.5f, 0.5f, Width - 1, Height - 1);
-            bool typing = Box.Focused;
-            Look.Fill(g, Look.Box, r, Look.Radius);
-            Look.Outline(g, typing || over ? Look.Dim : Look.Stroke, 1, r, Look.Radius, false);
-            if (!typing) return;
-            using (var p = Look.Round(r, Look.Radius))
-            using (var b = new SolidBrush(Look.Acc))
+            Look.Fill(g, Look.Bg, new RectangleF(0, 0, Width, Height), Look.Radius);
+            if (Box.Focused) Look.Outline(g, Look.Acc, 2, new RectangleF(1, 1, Width - 2, Height - 2), Look.Radius - .5f, false);
+            else Look.Outline(g, over ? Look.Off : Look.Stroke, 1, new RectangleF(0.5f, 0.5f, Width - 1, Height - 1), Look.Radius, false);
+        }
+    }
+
+    /// A box with round corners on the black: a title at its top left, perhaps a quieter line at its top right, and
+    /// lines between its rows.
+    public class Card : Panel
+    {
+        static readonly Font h2 = Look.Bold(10.5f), small = Look.Body(9f);
+        string title, aside = "";
+        public int TitleX = 12;
+        /// Outlined with the second colour (the Tab card).
+        public bool Outlined;
+        /// Lines between rows: one pixel high each.
+        public readonly List<Rectangle> Rules = new List<Rectangle>();
+
+        public Card(int x, int y, int w, int h, string title)
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            Location = new Point(x, y);
+            Size = new Size(w, h);
+            BackColor = Look.Card;
+            ForeColor = Look.Fg;
+            this.title = title ?? "";
+            if (this.title != "") AccessibleName = this.title;
+        }
+
+        public string Title { get { return title; } set { if (title != value) { title = value; Invalidate(); } } }
+        public string Aside { get { return aside; } set { if (aside != value) { aside = value; Invalidate(new Rectangle(Width / 2, 0, Width / 2, 32)); } } }
+
+        public void Rule(int y) { Rules.Add(new Rectangle(12, y, Width - 24, 1)); }
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(Parent != null ? Parent.BackColor : Look.Bg);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Look.Fill(g, BackColor, new RectangleF(0, 0, Width, Height), Look.CardRadius);
+            if (Outlined) Look.Outline(g, Look.Sec, 1, new RectangleF(0.5f, 0.5f, Width - 1, Height - 1), Look.CardRadius, false);
+            using (var b = new SolidBrush(Look.Edge)) foreach (var r in Rules) g.FillRectangle(b, r);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            if (title != "") TextRenderer.DrawText(g, title, h2, new Rectangle(TitleX, 8, Width - TitleX - 12, 22), Look.Head, Look.OneLine);
+            if (aside != "") TextRenderer.DrawText(g, aside, small, new Rectangle(Width / 2, 9, Width / 2 - 12, 20), Look.Dim, Look.OneLine | TextFormatFlags.Right);
+            base.OnPaint(e); // what the window draws on it itself
+        }
+    }
+
+    /// A line across with a few words in its middle: "or join a friend".
+    public class Rule : Control
+    {
+        public Rule(string text, int x, int y, int w)
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            Text = text;
+            Location = new Point(x, y);
+            Size = new Size(w, 20);
+            Font = Look.Body(9f);
+            TabStop = false;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(BackColor);
+            int tw = Text == "" ? 0 : Look.Width(g, Text, Font) + 20, y = Height / 2;
+            using (var b = new SolidBrush(Look.Edge))
             {
-                g.SetClip(p);
-                g.FillRectangle(b, 0, Height - 2.5f, Width, 2.5f);
+                g.FillRectangle(b, 0, y, (Width - tw) / 2, 1);
+                g.FillRectangle(b, (Width + tw) / 2, y, Width - (Width + tw) / 2, 1);
+            }
+            if (tw > 0) TextRenderer.DrawText(g, Text, Font, new Rectangle(0, 0, Width, Height), Look.Dim, Look.OneLine | TextFormatFlags.HorizontalCenter);
+        }
+    }
+
+    /// The colour pairs in Settings: round, half the accent and half the second colour. One of a group, like option buttons.
+    public class Swatch : RadioButton
+    {
+        public readonly Palette Palette;
+        bool over;
+
+        public Swatch(Palette p, int x, int y)
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            Palette = p;
+            AutoSize = false;
+            Text = p.Name;
+            AccessibleName = p.Name + ", " + p.Note;
+            Location = new Point(x, y);
+            Size = new Size(32, 32);
+            Cursor = Cursors.Hand;
+            new ToolTip().SetToolTip(this, p.Name);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); over = true; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); over = false; Invalidate(); }
+        protected override void OnCheckedChanged(EventArgs e) { base.OnCheckedChanged(e); Invalidate(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(BackColor);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float c = Width / 2f, r = 11;
+            using (var round = new GraphicsPath())
+            {
+                round.AddEllipse(c - r, c - r, 2 * r, 2 * r);
+                g.SetClip(round);
+                using (var a = new SolidBrush(Palette.Acc)) g.FillRectangle(a, c - r, c - r, 2 * r, 2 * r);
+                using (var s = new SolidBrush(Palette.Sec)) g.FillPolygon(s, new[] { new PointF(c + r, c - r), new PointF(c + r, c + r), new PointF(c - r, c + r) });
                 g.ResetClip();
             }
+            if (Checked) using (var p = new Pen(Look.Head, 2)) g.DrawEllipse(p, c - r - 3.5f, c - r - 3.5f, 2 * r + 7, 2 * r + 7);
+            else if (over) using (var p = new Pen(Look.Off, 1.5f)) g.DrawEllipse(p, c - r - 3.5f, c - r - 3.5f, 2 * r + 7, 2 * r + 7);
+            if (Focused && ShowFocusCues) using (var p = new Pen(Look.Acc, 2)) g.DrawEllipse(p, 1, 1, Width - 2, Height - 2);
+        }
+    }
+
+    /// The bar at the left: a button for each page, and at its foot the switch for the keys and who you are.
+    public class Rail : Panel
+    {
+        public readonly List<RailButton> Pages = new List<RailButton>();
+        static readonly Font letter = Look.Bold(10f);
+        int chosen;
+        string me = "";
+        readonly ToolTip tip = new ToolTip();
+
+        public Rail(int height)
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            Location = new Point(0, 0);
+            Size = new Size(64, height);
+            BackColor = Look.Bg;
+            AccessibleName = "Pages";
+            AccessibleRole = AccessibleRole.PageTabList;
+        }
+
+        public RailButton Add(string text, string icon)
+        {
+            var b = new RailButton(text, icon) { Location = new Point(6, 10 + 52 * Pages.Count) };
+            b.MouseEnter += (s, e) => Invalidate();
+            b.MouseLeave += (s, e) => Invalidate();
+            Pages.Add(b);
+            Controls.Add(b);
+            return b;
+        }
+
+        public int Chosen
+        {
+            get { return chosen; }
+            set
+            {
+                chosen = value;
+                for (int i = 0; i < Pages.Count; i++) Pages[i].On = i == value;
+                Invalidate();
+            }
+        }
+
+        /// The name, for the round picture at the foot.
+        public string Me
+        {
+            set
+            {
+                value = value ?? "";
+                if (me == value) return;
+                me = value;
+                tip.SetToolTip(this, me == "" ? "No name yet: set it in Settings" : me + ", that's you");
+                Invalidate(Avatar);
+            }
+        }
+
+        Rectangle Avatar { get { return new Rectangle(17, Height - 44, 30, 30); } }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(BackColor);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var b = new SolidBrush(Look.Lip)) g.FillRectangle(b, Width - 1, 0, 1, Height);
+            // a white mark at the edge: tall beside the page that is open, short beside the one under the mouse
+            for (int i = 0; i < Pages.Count; i++)
+            {
+                var p = Pages[i];
+                if (!p.On && !p.Over) continue;
+                float h = p.On ? 32 : 12;
+                Look.Fill(g, Look.Head, new RectangleF(-4, p.Top + (p.Height - h) / 2, 8, h), 4);
+            }
+            Look.Face(g, me == "" ? "?" : me, true, Avatar, letter);
+        }
+    }
+
+    /// One page in the rail: a symbol over its name.
+    public class RailButton : Button
+    {
+        static readonly Font font = Look.Body(9f);
+        readonly string icon;
+        bool on, over, down, badge;
+
+        public RailButton(string text, string icon)
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+            FlatStyle = FlatStyle.Flat;
+            UseMnemonic = false;
+            Cursor = Cursors.Hand;
+            BackColor = Color.Transparent;
+            Text = text;
+            this.icon = icon;
+            Size = new Size(52, 48);
+            AccessibleRole = AccessibleRole.PageTab;
+        }
+
+        public bool On { get { return on; } set { if (on != value) { on = value; AccessibleDescription = value ? "open" : ""; Invalidate(); } } }
+        public bool Over { get { return over; } }
+
+        /// A dot on the symbol: something new waits on that page, like an update.
+        public bool Badge { get { return badge; } set { if (badge != value) { badge = value; Invalidate(); } } }
+
+        protected override void OnMouseEnter(EventArgs e) { over = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { over = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (e.Button == MouseButtons.Left) { down = true; Invalidate(); } }
+        protected override void OnMouseUp(MouseEventArgs e) { if (down) { down = false; Invalidate(); } base.OnMouseUp(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaintBackground(e);
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            if (on || over) Look.Fill(g, on ? Look.AccSoft : Look.RailHover, new RectangleF(0, 0, Width, Height), 12);
+            Color c = on || over ? Look.Head : Look.Soft;
+            float s = down ? 17 : 18;
+            Look.Icon(g, icon, c, (Width - s) / 2f, 6 + (18 - s) / 2f, s);
+            TextRenderer.DrawText(g, Text, font, new Rectangle(0, 26, Width, 18), c, Look.OneLine | TextFormatFlags.HorizontalCenter);
+            if (badge)
+            {
+                using (var ring = new SolidBrush(on ? Look.AccSoft : over ? Look.RailHover : Look.Bg)) g.FillEllipse(ring, Width / 2f + 4, 2, 12, 12);
+                using (var dot = new SolidBrush(Look.GoodText)) g.FillEllipse(dot, Width / 2f + 6, 4, 8, 8);
+            }
+            if (Focused && ShowFocusCues) Look.Focus(g, Look.Acc, new RectangleF(1, 1, Width - 2, Height - 2), 11);
+        }
+    }
+
+    /// The switch in the rail: whether keys play sounds for everyone, always in reach, also in a game's middle.
+    public class RailSwitch : CheckBox
+    {
+        static readonly Font font = Look.Body(9f);
+        bool over;
+
+        public RailSwitch(int x, int y, bool on)
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            AutoSize = false;
+            Location = new Point(x, y);
+            Size = new Size(52, 48);
+            Text = "Keys play sounds";
+            AccessibleName = "Keys play sounds for everyone";
+            Cursor = Cursors.Hand;
+            Checked = on;
+            new ToolTip().SetToolTip(this, "Keys play sounds for everyone");
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); over = true; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); over = false; Invalidate(); }
+        protected override void OnCheckedChanged(EventArgs e) { base.OnCheckedChanged(e); Invalidate(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(BackColor);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            if (over) Look.Fill(g, Look.RailHover, new RectangleF(0, 0, Width, Height), 12);
+            var track = new RectangleF((Width - 36) / 2f, 6, 36, 20);
+            Toggle.Switch(g, track, Checked, over);
+            if (Focused && ShowFocusCues) Look.Focus(g, Look.Acc, RectangleF.Inflate(track, 3, 3), 13);
+            TextRenderer.DrawText(g, Checked ? "Live" : "Off", font, new Rectangle(0, 28, Width, 18), over ? Look.Head : Look.Soft, Look.OneLine | TextFormatFlags.HorizontalCenter);
         }
     }
 }

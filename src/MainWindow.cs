@@ -16,7 +16,7 @@ namespace PartySoundboard
 {
     public class Settings
     {
-        public string Name = "", Sound = "", LastCode = "";
+        public string Name = "", Sound = "", LastCode = "", Colours = "Blurple";
         public int Volume = 70;
         public bool TabOn = true, Hide, Tray, TrayTold;
         public string[] Keys = new string[SoundsWindow.Rows];              // "1.49:airhorn (12ab34cd).mp3"
@@ -88,6 +88,7 @@ namespace PartySoundboard
                     else if (k == "volume") { if (int.TryParse(v, out n)) s.Volume = Math.Max(0, Math.Min(100, n)); }
                     else if (k == "tray") { s.Tray = v != "off"; s.TrayTold = v == "told"; }
                     else if (k == "tab") s.TabOn = v != "off";
+                    else if (k == "colours") s.Colours = v;
                     else if (k == "refused") s.Refused.AddRange(v.Split(',').Where(SoundRef.IsHash).Take(300));
                     else if (k.StartsWith("key") && int.TryParse(k.Substring(3), out n) && n >= 1 && n <= s.Keys.Length) s.Keys[n - 1] = v;
                 }
@@ -121,6 +122,7 @@ namespace PartySoundboard
             add("volume", Volume.ToString());
             add("tray", !Tray ? "off" : TrayTold ? "told" : "on");
             add("tab", TabOn ? "on" : "off");
+            add("colours", Colours);
             for (int i = 0; i < Keys.Length; i++) if (!string.IsNullOrEmpty(Keys[i])) add("key" + (i + 1), Keys[i]);
             if (Refused.Count > 0) add("refused", string.Join(",", Refused));
             bool done = false;
@@ -150,7 +152,7 @@ namespace PartySoundboard
         const int Pad = 10; // room for the knob at both ends
         int value;
         bool drag, over;
-        public Color Accent = Color.White, Line = Color.Gray, Knob = Color.FromArgb(46, 51, 62);
+        public Color Accent = Color.White, Line = Color.Gray, Knob = Color.White;
         public event Action Changed;   // while it moves
         public event Action Released;  // when it is let go
 
@@ -227,22 +229,20 @@ namespace PartySoundboard
             var g = e.Graphics;
             g.Clear(BackColor);
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            // as in Windows 11: a thin line, and a round knob with a dot that grows under the mouse
-            float y = Height / 2f, x = Pad + (Width - 2 * Pad) * value / 100f, r = 9, dot = drag ? 4.5f : over ? 6 : 5;
+            // a line in the accent colour up to a white knob, which grows a little under the mouse
+            float y = Height / 2f, x = Pad + (Width - 2 * Pad) * value / 100f, r = drag ? 7.5f : over ? 9 : 8;
             using (var a = new Pen(Line, 4))
             using (var b = new Pen(Accent, 4))
             using (var k = new SolidBrush(Knob))
-            using (var rim = new Pen(Look.Edge, 1))
-            using (var d = new SolidBrush(Accent))
+            using (var rim = new Pen(Look.Lip, 1))
             {
                 a.StartCap = a.EndCap = b.StartCap = b.EndCap = System.Drawing.Drawing2D.LineCap.Round;
                 g.DrawLine(a, Pad, y, Width - Pad, y);
                 if (value > 0) g.DrawLine(b, Pad, y, x, y);
                 g.FillEllipse(k, x - r, y - r, 2 * r, 2 * r);
                 g.DrawEllipse(rim, x - r, y - r, 2 * r, 2 * r);
-                g.FillEllipse(d, x - dot, y - dot, 2 * dot, 2 * dot);
             }
-            if (Focused && ShowFocusCues) using (var f = new Pen(Accent, 2)) g.DrawEllipse(f, x - r - 2.5f, y - r - 2.5f, 2 * r + 5, 2 * r + 5);
+            if (Focused && ShowFocusCues) using (var f = new Pen(Accent, 2)) g.DrawEllipse(f, x - r - 3, y - r - 3, 2 * r + 6, 2 * r + 6);
         }
 
         protected override AccessibleObject CreateAccessibilityInstance() { return new Told(this); }
@@ -257,14 +257,15 @@ namespace PartySoundboard
         }
     }
 
-    /// Who is in the room. Draws itself in one go, so it never flickers; the columns stay where they are whether
-    /// it scrolls or not, and it stays where it was scrolled to.
+    /// Who is in the room, as a table: name, how they are connected, the delay, and how often they pressed. Draws
+    /// itself in one go, so it never flickers; the columns stay where they are whether it scrolls or not, and it
+    /// stays where it was scrolled to.
     public class FriendList : Control
     {
-        public const int Row = 24;
+        public const int Row = 36, HeadRow = 24;
         string[][] rows = new string[0][]; // dot and name, connection, presses; or one text
         int top;
-        readonly Font small = new Font("Segoe UI", 9f);
+        readonly Font small = Look.Body(9f), mono = Look.Mono(9.75f, false), letter = Look.Bold(8.5f);
 
         public FriendList()
         {
@@ -273,7 +274,7 @@ namespace PartySoundboard
 
         public string[][] Rows { get { return rows; } }
         public int TopRow { get { return top; } }
-        int Visible1 { get { return Height / Row; } }
+        int Visible1 { get { return Math.Max(1, (Height - HeadRow) / Row); } }
         int MaxTop { get { return Math.Max(0, rows.Length - Visible1); } }
 
         public void ShowRows(string[][] r)
@@ -297,52 +298,67 @@ namespace PartySoundboard
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            if (e.X >= Width - 12) ScrollBy(e.Y < Height / 2 ? -1 : 1); // on the bar
+            if (e.X >= Width - 12 && e.Y > HeadRow) ScrollBy(e.Y < (Height + HeadRow) / 2 ? -1 : 1); // on the bar
         }
 
-        // the colours of the round pictures with a friend's first letter
-        static readonly Color[] Faces = { Color.FromArgb(110, 160, 240), Color.FromArgb(222, 140, 214), Color.FromArgb(240, 178, 92), Color.FromArgb(128, 204, 128), Color.FromArgb(240, 128, 128), Color.FromArgb(160, 146, 240) };
-        readonly Font letter = new Font("Segoe UI Semibold", 7.5f);
-
-        /// The same colour for the same name, on every PC.
-        static Color Face(string name)
+        /// "direct, 18 ms" becomes Direct and 18 ms; the relay has no delay to show.
+        static void Split(string how, out string kind, out string delay)
         {
-            int h = 0;
-            foreach (char c in name) h = unchecked(h * 31 + c);
-            return Faces[(h & 0x7fffffff) % Faces.Length];
+            delay = "–";
+            if (how == "you") { kind = "This PC"; return; }
+            if (how.StartsWith("direct"))
+            {
+                kind = "Direct";
+                int comma = how.IndexOf(", ");
+                if (comma > 0) delay = how.Substring(comma + 2);
+                return;
+            }
+            kind = how.StartsWith("relay back") ? "R" + how.Substring(1) : "Via relay";
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
-            g.Clear(Parent != null ? Parent.BackColor : Look.Bg);
+            g.Clear(BackColor);
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            Look.Fill(g, BackColor, new RectangleF(0, 0, Width, Height), 8);
-            var f = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
-            for (int i = 0; i < Visible1 && top + i < rows.Length; i++)
-            {
-                string[] t = rows[top + i];
-                int y = i * Row;
-                if (t.Length < 3) { TextRenderer.DrawText(g, t[0], Font, new Rectangle(10, y, Width - 28, Row), Look.Dim, f); continue; }
-                string name = t[0].Substring(1);
-                bool direct = t[0][0] == '●';
-                // a round picture with the first letter, and a dot on it: filled when connected directly, a ring through the relay
-                const float d = 18, b = 8;
-                float cx = 9, cy = y + (Row - d) / 2;
-                using (var face = new SolidBrush(Face(name))) g.FillEllipse(face, cx, cy, d, d);
-                TextRenderer.DrawText(g, name.Length > 0 ? char.ToUpper(name[0]).ToString() : "?", letter, new Rectangle((int)cx, (int)cy, (int)d, (int)d), Look.Ink,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
-                float bx = cx + d - b + 1.5f, by = cy + d - b + 1.5f;
-                using (var ring = new SolidBrush(BackColor)) g.FillEllipse(ring, bx - 2, by - 2, b + 4, b + 4);
-                if (direct) using (var dot = new SolidBrush(Look.Acc)) g.FillEllipse(dot, bx, by, b, b);
-                else using (var dot = new Pen(Look.Dim, 1.6f)) g.DrawEllipse(dot, bx + .8f, by + .8f, b - 1.6f, b - 1.6f);
-                TextRenderer.DrawText(g, name, Font, new Rectangle(34, y, 156, Row), Look.Fg, f);
-                TextRenderer.DrawText(g, t[1], small, new Rectangle(192, y, 112, Row), Look.Dim, f);
-                TextRenderer.DrawText(g, t[2], Font, new Rectangle(304, y, Width - 304 - 14, Row), Look.Acc, f | TextFormatFlags.Right);
-            }
+            var f = Look.OneLine;
+            int end = Width - (MaxTop > 0 ? 14 : 4), c1 = (int)(Width * .40), c2 = (int)(Width * .64), c3 = (int)(Width * .78);
+            TextRenderer.DrawText(g, "Name", small, new Rectangle(4, 0, c1 - 4, HeadRow), Look.Dim, f);
+            TextRenderer.DrawText(g, "Connection", small, new Rectangle(c1, 0, c2 - c1, HeadRow), Look.Dim, f);
+            TextRenderer.DrawText(g, "Delay", small, new Rectangle(c2, 0, c3 - c2 - 8, HeadRow), Look.Dim, f | TextFormatFlags.Right);
+            TextRenderer.DrawText(g, "Presses", small, new Rectangle(c3, 0, end - c3, HeadRow), Look.Dim, f | TextFormatFlags.Right);
+            int most = 1;
+            foreach (var t in rows) { int n; if (t.Length >= 3 && int.TryParse(t[2], out n)) most = Math.Max(most, n); }
+            using (var line = new SolidBrush(Look.Edge))
+                for (int i = 0; i < Visible1 && top + i < rows.Length; i++)
+                {
+                    string[] t = rows[top + i];
+                    int y = HeadRow + i * Row;
+                    g.FillRectangle(line, 0, y, end, 1);
+                    if (t.Length < 3) { TextRenderer.DrawText(g, t[0], Font, new Rectangle(4, y, end - 4, Row), Look.Dim, f); continue; }
+                    string name = t[0].Substring(1), kind, delay;
+                    bool me = t[1] == "you", direct = t[0][0] == '●';
+                    Split(t[1], out kind, out delay);
+                    Look.Face(g, name, me, new RectangleF(4, y + (Row - 22) / 2f, 22, 22), letter);
+                    int nw = Math.Min(Look.Width(g, name, Font), c1 - 40 - (me ? 40 : 0));
+                    TextRenderer.DrawText(g, name, Font, new Rectangle(34, y, nw + 1, Row), Look.Fg, f);
+                    if (me) TextRenderer.DrawText(g, "(you)", small, new Rectangle(34 + nw + 6, y, 40, Row), Look.Dim, f);
+                    // a filled dot when connected directly, a ring through the relay
+                    Color c = me ? Look.Dim : direct ? Look.GoodText : Look.Warn;
+                    float dy = y + Row / 2f - 4;
+                    if (!me && direct) using (var dot = new SolidBrush(Look.Good)) g.FillEllipse(dot, c1, dy, 8, 8);
+                    else if (!me) using (var ring = new Pen(Look.Warn, 2)) g.DrawEllipse(ring, c1 + 1, dy + 1, 6, 6);
+                    TextRenderer.DrawText(g, kind, Font, new Rectangle(c1 + (me ? 0 : 14), y, c2 - c1 - 14, Row), c, f);
+                    TextRenderer.DrawText(g, delay, mono, new Rectangle(c2, y, c3 - c2 - 8, Row), delay == "–" ? Look.Dim : Look.Fg, f | TextFormatFlags.Right);
+                    int n;
+                    int.TryParse(t[2], out n);
+                    float bar = n <= 0 ? 0 : Math.Max(4, 56f * n / most);
+                    if (bar > 0) Look.Fill(g, me ? Look.Acc : Look.Hover, new RectangleF(end - 34 - bar, y + Row / 2f - 2, bar, 4), 2);
+                    TextRenderer.DrawText(g, t[2], mono, new Rectangle(end - 30, y, 30, Row), Look.Fg, f | TextFormatFlags.Right);
+                }
             if (MaxTop == 0) return;
-            int h = Math.Max(16, Height * Visible1 / rows.Length);
-            Look.Fill(g, Look.Stroke, new RectangleF(Width - 7, 3 + (Height - 6 - h) * top / MaxTop, 4, h), 2);
+            int area = Height - HeadRow - 6, h = Math.Max(16, area * Visible1 / rows.Length);
+            Look.Fill(g, Look.Stroke, new RectangleF(Width - 6, HeadRow + 3 + (area - h) * top / MaxTop, 4, h), 2);
         }
 
         protected override AccessibleObject CreateAccessibilityInstance() { return new Told(this); }
@@ -379,12 +395,14 @@ namespace PartySoundboard
 
                 public override Rectangle Bounds
                 {
-                    get { var l = parent.list; return Shown ? l.RectangleToScreen(new Rectangle(0, (i - l.top) * Row, l.Width, Row)) : Rectangle.Empty; }
+                    get { var l = parent.list; return Shown ? l.RectangleToScreen(new Rectangle(0, HeadRow + (i - l.top) * Row, l.Width, Row)) : Rectangle.Empty; }
                 }
             }
         }
     }
 
+    /// The window: a rail at the left with the pages Room, Sounds and Settings. The page's name and a line under the
+    /// title bar stay where they are; that line says what just happened, and otherwise what the page is for.
     public class MainForm : Form
     {
         readonly Net net = new Net();
@@ -398,18 +416,27 @@ namespace PartySoundboard
         /// The Tab sound, if it isn't the one everybody has and can be shared.
         volatile SoundFile main;
         SoundsWindow sounds;
-        TextBox txtName, txtCode;
-        Label lblCode, lblStatus, lblVol, lblOffer;
+        TextBox txtName, txtName2, txtCode;
+        Label lblTitle, lblStatus, lblCode, lblVol, lblOffer, lblOfferNote, lblTab, lblTabNote, lblColours, lblRelay, lblUpdate, lblUpdateNote;
         FriendList lstFriends;
         Slider trkVol;
         CheckBox chkTab, chkHide, chkTray;
+        RailSwitch swLive;
+        Rail rail;
+        Panel[] pages;
+        Panel pnlOut, pnlIn;
+        Card chip, cardOffer;
+        Stats stats;
+        Feed feed;
+        Bar getting;
+        Button btnUpdate, btnYes, btnNo, btnAdd;
+        Swatch[] swatches;
         NotifyIcon tray;
         MenuItem trayTab;
-        Panel pnlOut, pnlIn;
-        Button btnUpdate, btnYes, btnNo;
         System.Windows.Forms.Timer uiTimer;
-        readonly Icon head = Look.AppIcon(new Size(40, 40));
-        bool quitting, updating;
+        bool quitting, updating, statusBad;
+        int page;
+        string status = "", offerText = "";
         Release latest;
         DateTime lastCheck = DateTime.MinValue, answerUntil = DateTime.MinValue, statusAt = DateTime.MinValue;
         Offer offer;                  // the one that is asked about right now
@@ -421,24 +448,30 @@ namespace PartySoundboard
         public Binding[] Bindings { get { return keys; } }
         public Binding TabKey { get { return tab; } }
         public Library Sounds { get { return library; } }
-        public string OfferText { get { return lblOffer.Text; } }
-        public string StatusText { get { return lblStatus.Text; } }
+        /// "Name: sound (size)" while a friend's sound is offered; otherwise what the card says.
+        public string OfferText { get { return offerText; } }
+        /// What just happened; empty after a few seconds.
+        public string StatusText { get { return status; } }
         public FriendList List { get { return lstFriends; } }
+        public int Page { get { return page; } }
+
+        static readonly string[] Titles = { "Room", "Sounds", "Settings" };
 
         public MainForm(string[] args)
         {
             cfg = Settings.Load();
             local = args.Contains("--local");
             for (int i = 0; i + 1 < args.Length; i++) if (args[i] == "--screenshot") screenshot = args[i + 1];
+            Look.Use(Look.Find(cfg.Colours));
             Text = "PartySoundboard";
-            ClientSize = new Size(420, 620);
+            ClientSize = new Size(940, 548);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Look.Bg;
             ForeColor = Look.Fg;
             DoubleBuffered = true;
-            Font = new Font("Segoe UI", 10f);
+            Font = Look.Body(9.75f);
             Icon = Look.AppIcon(SystemInformation.IconSize);
 
             library = new Library(Path.Combine(Settings.Folder(), "sounds"));
@@ -471,14 +504,19 @@ namespace PartySoundboard
                 if (keys[i].Sound == null) keys[i].Missing = p[1];
             }
             DescribeTab();
-            Build();
             sounds = new SoundsWindow(tab, keys, library);
             sounds.Changed += KeysChanged;
             sounds.Try += k => { string err = Sound.Play(k == tab ? cfg.Sound : k.Sound.Path, cfg.Volume); Status(err ?? "Only you heard that.", err != null); };
             sounds.AskAgain += () => { cfg.Refused.Clear(); cfg.Save(); RefreshOffers(); };
+            sounds.Wanted += () => ShowPage(1);
+            sounds.Back += () => ShowPage(0);
+            Build();
+            ShowTab();
             WatchKeys();
             cfg.Trouble = () => Status(cfg.Unread ? "Your settings couldn't be read. Restart the app." : "Settings couldn't be saved: the file is in use.", true);
             if (cfg.Unread) cfg.Trouble();
+            Look.Changed += Recolour;
+            Deactivate += (s, e) => sounds.Stop();
 
             net.Name = Net.Clean(cfg.Name);
             net.Changed += () => Ui(() => { RefreshFriends(); RefreshOffers(); });
@@ -497,6 +535,7 @@ namespace PartySoundboard
             ShareMine();
             string code = Room.Normalize(cfg.LastCode);
             if (code != null) JoinRoom(new Room(code)); else ShowRoom();
+            ShowPage(0);
             RefreshOffers();
             // the rest of the folder can take a moment
             ThreadPool.QueueUserWorkItem(_ => { library.Load(); Ui(RefreshOffers); });
@@ -506,7 +545,9 @@ namespace PartySoundboard
             {
                 RefreshFriends();
                 RefreshOffers();
-                if (lblStatus.Text != "" && (DateTime.Now - statusAt).TotalSeconds > 6) lblStatus.Text = "";
+                ShowRelay();
+                if (feed.Count > 0 && feed.Visible) feed.Invalidate(); // "12 s ago"
+                if (status != "" && (DateTime.Now - statusAt).TotalSeconds > 6) { status = ""; ShowStatus(); }
                 if (answerUntil != DateTime.MinValue && DateTime.UtcNow > answerUntil && !updating) ShowUpdate();
                 if (!local && screenshot == null && (DateTime.UtcNow - lastCheck).TotalHours > 12) CheckUpdate(false);
             };
@@ -517,90 +558,251 @@ namespace PartySoundboard
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         static extern IntPtr SendMessageW(IntPtr h, int msg, IntPtr w, string l);
 
-        // the picture beside the name, and the card at the bottom that sounds from friends appear on
-        static readonly Rectangle Head = new Rectangle(18, 15, 40, 40), Footer = new Rectangle(12, 574, 396, 40);
-
         void Build()
         {
-            Controls.Add(Look.Text("PartySoundboard", 64, 9, 17f, Look.Fg, true));
-            btnUpdate = Look.Btn("Check for updates", 270, 14, 130, 28, false);
-            btnUpdate.Font = new Font("Segoe UI", 9f);
-            btnUpdate.Click += (s, e) => CheckUpdate(true);
-            Controls.Add(btnUpdate);
-            Controls.Add(Look.Text("Press a key and your friends hear it too.", 66, 42, 9.5f, Look.Dim, false));
+            rail = new Rail(ClientSize.Height) { TabIndex = 0 };
+            for (int i = 0; i < Titles.Length; i++)
+            {
+                int n = i;
+                rail.Add(Titles[i], new[] { "people", "keys", "sliders" }[i]).Click += (s, e) => ShowPage(n);
+            }
+            swLive = new RailSwitch(6, ClientSize.Height - 104, cfg.TabOn);
+            swLive.CheckedChanged += (s, e) => KeysOn(swLive.Checked);
+            rail.Controls.Add(swLive);
+            rail.Me = Net.Clean(cfg.Name);
+            Controls.Add(rail);
 
-            Controls.Add(Look.Text("Your name", 20, 74, 9f, Look.Dim, false));
-            var name = new Field(20, 94, 380, 30);
+            // the page's name, and next to it what just happened
+            lblTitle = Look.Line(80, 13, 120, 30, 13.5f, Look.Head);
+            lblTitle.Font = Look.Bold(13.5f);
+            lblTitle.TextAlign = ContentAlignment.MiddleLeft;
+            lblTitle.AutoEllipsis = false;
+            Controls.Add(lblTitle);
+            lblStatus = Look.Line(200, 20, 400, 20, 9.75f, Look.Dim);
+            lblStatus.TextAlign = ContentAlignment.MiddleLeft;
+            Controls.Add(lblStatus);
+
+            pages = new Panel[Titles.Length];
+            for (int i = 0; i < pages.Length; i++)
+            {
+                pages[i] = new Panel { Location = new Point(64, 0), Size = new Size(ClientSize.Width - 64, ClientSize.Height), BackColor = Look.Bg, Visible = false, TabIndex = 1 + i, AccessibleName = Titles[i], AccessibleRole = AccessibleRole.PropertyPage };
+                Controls.Add(pages[i]);
+            }
+            BuildRoom(pages[0]);
+            BuildSounds(pages[1]);
+            BuildSettings(pages[2]);
+            lblTitle.BringToFront();
+            lblStatus.BringToFront();
+
+            // seen only while the window is hidden
+            trayTab = new MenuItem("Keys play sounds", (s, e) => KeysOn(!cfg.TabOn)) { Checked = cfg.TabOn };
+            var open = new MenuItem("Open PartySoundboard", (s, e) => ShowUp()) { DefaultItem = true };
+            tray = new NotifyIcon { Text = "PartySoundboard", Icon = Look.AppIcon(SystemInformation.SmallIconSize), ContextMenu = new ContextMenu(new[] {
+                open, new MenuItem("Play Tab for all", (s, e) => PressTab()), trayTab, new MenuItem("-"), new MenuItem("Quit", (s, e) => Quit()) }) };
+            tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ShowUp(); };
+            tray.BalloonTipClicked += (s, e) => ShowUp();
+        }
+
+        void BuildRoom(Panel p)
+        {
+            int w = p.Width;
+
+            // not in a room: a picture, and making or joining one
+            pnlOut = new Panel { Location = Point.Empty, Size = p.Size, BackColor = Look.Bg };
+            pnlOut.Controls.Add(new Hero(16, 60, 420, p.Height - 76));
+            int x = 456, fw = w - 16 - x;
+            pnlOut.Controls.Add(Look.Text("Press a key. Everyone hears it.", x - 2, 90, 13.5f, Look.Head, true));
+            pnlOut.Controls.Add(Look.Para("The same sound plays on every friend's PC at once, also while you are in a game. No account needed.", x, 124, fw, 40, 9.75f, Look.Dim));
+            pnlOut.Controls.Add(Look.Text("Your name", x - 1, 174, 9.75f, Look.Fg, true));
+            var name = new Field(x, 196, fw, 36);
             txtName = name.Box;
             txtName.AccessibleName = "Your name";
             txtName.Text = cfg.Name;
             txtName.MaxLength = 24;
-            txtName.TextChanged += (s, e) => { cfg.Name = txtName.Text; net.Name = Net.Clean(txtName.Text); RefreshFriends(); };
+            txtName.TextChanged += (s, e) => NameTyped(txtName);
             txtName.Leave += (s, e) => cfg.Save();
-            Controls.Add(name);
-
-            Controls.Add(Look.Text("Room", 20, 130, 9f, Look.Dim, false));
-            pnlOut = new Panel { Location = new Point(20, 150), Size = new Size(380, 86), BackColor = Look.Bg };
-            var create = Look.Btn("Create a room", 0, 0, 380, 34, true);
+            pnlOut.Controls.Add(name);
+            var create = Look.Btn("Create a room", x, 248, fw, 40, true);
             create.Click += (s, e) => JoinRoom(new Room(Room.NewCode()));
             pnlOut.Controls.Add(create);
-            var code = new Field(0, 47, 262, 34);
-            pnlOut.Controls.Add(code);
+            pnlOut.Controls.Add(new Rule("or join a friend", x, 302, fw));
+            var code = new Field(x, 334, fw - 92, 36);
             txtCode = code.Box;
+            txtCode.Font = Look.Mono(10.5f, false);
             txtCode.AccessibleName = "A friend's room code";
             txtCode.CharacterCasing = CharacterCasing.Upper;
-            txtCode.HandleCreated += (s, e) => SendMessageW(txtCode.Handle, 0x1501, (IntPtr)1, "or paste a friend's code"); // grey hint
+            txtCode.HandleCreated += (s, e) => SendMessageW(txtCode.Handle, 0x1501, (IntPtr)1, "Paste the room code"); // grey hint
             txtCode.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; JoinTyped(); } };
-            var join = Look.Btn("Join", 270, 47, 110, 34, false);
+            pnlOut.Controls.Add(code);
+            var join = Look.Btn("Join", x + fw - 84, 334, 84, 36, false);
             join.Click += (s, e) => JoinTyped();
             pnlOut.Controls.Add(join);
-            Controls.Add(pnlOut);
+            pnlOut.Controls.Add(Look.Text("A code looks like K7Q2-M9XD-4PTW. Treat it like a password.", x - 1, 380, 9f, Look.Dim, false));
+            pnlOut.Controls.Add(new Rule("", x, 410, fw));
+            pnlOut.Controls.Add(Look.Para("If Windows Firewall asks, allow private networks. Next time, the app goes back to your room by itself.", x, 432, fw, 40, 9f, Look.Dim));
+            p.Controls.Add(pnlOut);
 
-            pnlIn = new Panel { Location = new Point(20, 150), Size = new Size(380, 86), BackColor = Look.Bg, Visible = false };
-            lblCode = Look.Line(0, 0, 380, 34, 20f, Look.Acc);
-            lblCode.Font = new Font("Consolas", 20f, FontStyle.Bold);
-            lblCode.Cursor = Cursors.Hand;
-            lblCode.Click += (s, e) => CopyCode();
-            new ToolTip().SetToolTip(lblCode, "Click to copy");
-            pnlIn.Controls.Add(lblCode);
-            pnlIn.Controls.Add(Look.Text("Send this code to your friends.", 2, 33, 9f, Look.Dim, false));
-            var copy = Look.Btn("Copy code", 0, 52, 185, 32, false);
-            copy.Click += (s, e) => CopyCode();
-            pnlIn.Controls.Add(copy);
-            var leave = Look.Btn("Leave room", 195, 52, 185, 32, false);
+            // in a room
+            pnlIn = new Panel { Location = Point.Empty, Size = p.Size, BackColor = Look.Bg, Visible = false };
+            var leave = Look.Btn("Leave", w - 16 - 72, 16, 72, 32, false);
+            leave.Kind = RoundButton.Kinds.Warn;
+            leave.AccessibleName = "Leave the room";
             leave.Click += (s, e) => LeaveRoom();
             pnlIn.Controls.Add(leave);
-            Controls.Add(pnlIn);
+            chip = new Card(leave.Left - 10 - 210, 16, 210, 32, "") { BackColor = Look.Bg, Outlined = false, AccessibleName = "Room code" };
+            chip.Paint += (s, e) => { e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias; Look.Outline(e.Graphics, Look.Edge, 1, new RectangleF(0.5f, 0.5f, chip.Width - 1, chip.Height - 1), Look.CardRadius - 2, false); };
+            lblCode = Look.Line(10, 0, 130, 32, 10f, Look.Head);
+            lblCode.Font = Look.Mono(10f, true);
+            lblCode.TextAlign = ContentAlignment.MiddleLeft;
+            lblCode.Cursor = Cursors.Hand;
+            lblCode.Click += (s, e) => CopyCode();
+            new ToolTip().SetToolTip(lblCode, "Send this code to your friends. Click to copy.");
+            chip.Controls.Add(lblCode);
+            var copy = Look.Btn("Copy", chip.Width - 3 - 62, 3, 62, 26, true);
+            copy.AccessibleName = "Copy the room code";
+            copy.Click += (s, e) => CopyCode();
+            chip.Controls.Add(copy);
+            pnlIn.Controls.Add(chip);
 
-            Controls.Add(Look.Text("In the room", 20, 242, 9f, Look.Dim, false));
-            Controls.Add(Look.Text("Pressed", 340, 242, 9f, Look.Dim, false));
-            lstFriends = new FriendList { Location = new Point(20, 262), Size = new Size(380, 5 * FriendList.Row), BackColor = Look.Box, ForeColor = Look.Fg, Font = new Font("Segoe UI", 10.5f), AccessibleName = "In the room" };
-            Controls.Add(lstFriends);
+            stats = new Stats(16, 60, w - 32, 60);
+            pnlIn.Controls.Add(stats);
 
-            var play = Look.Btn("Play Tab for all", 20, 394, 185, 34, true);
+            var people = new Card(16, 132, 565, 214, "People") { Aside = "Presses since opening the app" };
+            lstFriends = new FriendList { Location = new Point(8, 34), Size = new Size(549, FriendList.HeadRow + 4 * FriendList.Row + 4), ForeColor = Look.Fg, Font = Look.Body(9.75f), AccessibleName = "People in the room" };
+            people.Controls.Add(lstFriends);
+            pnlIn.Controls.Add(people);
+
+            var cardTab = new Card(591, 132, 269, 160, "Your Tab sound") { Outlined = true };
+            cardTab.Paint += (s, e) =>
+            {
+                var g = e.Graphics;
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                var key = new RectangleF(cardTab.Width - 12 - 40 + .5f, 9.5f, 39, 22);
+                Look.Fill(g, Look.Bg, key, 6);
+                Look.Outline(g, Look.Sec, 1, key, 6, false);
+                TextRenderer.DrawText(g, "Tab", Look.Mono(8.5f, true), Rectangle.Round(key), Look.Head, Look.OneLine | TextFormatFlags.HorizontalCenter);
+                Look.Icon(g, "wave", Look.Sec, 10, 50, 30);
+            };
+            lblTab = Look.Line(50, 46, 207, 20, 9.75f, Look.Head);
+            lblTab.Font = Look.Bold(9.75f);
+            cardTab.Controls.Add(lblTab);
+            lblTabNote = Look.Line(50, 66, 207, 18, 9f, Look.Dim);
+            cardTab.Controls.Add(lblTabNote);
+            var play = Look.Btn("Play for everyone", 12, 116, 245, 32, true);
+            play.Icon = "play";
+            play.AccessibleName = "Play your Tab sound for everyone";
             play.Click += (s, e) => PressTab();
-            Controls.Add(play);
-            var more = Look.Btn("Sounds…", 215, 394, 185, 34, false);
-            more.Click += (s, e) => OpenSounds();
-            Controls.Add(more);
+            cardTab.Controls.Add(play);
+            pnlIn.Controls.Add(cardTab);
 
-            Controls.Add(Look.Text("Volume", 20, 442, 9f, Look.Dim, false));
-            trkVol = new Slider { Location = new Point(78, 435), Size = new Size(274, 32), Value = cfg.Volume, BackColor = Look.Bg, Accent = Look.Acc, Line = Look.Stroke, AccessibleName = "Volume" };
-            lblVol = Look.Line(356, 441, 44, 20, 9.5f, Look.Fg);
-            lblVol.TextAlign = ContentAlignment.TopRight;
-            lblVol.Text = cfg.Volume + "%";
-            trkVol.Changed += () => { cfg.Volume = trkVol.Value; Sound.SetVolume(cfg.Volume); lblVol.Text = trkVol.Value + "%"; };
+            var vol = new Card(591, 302, 269, 44, "") { AccessibleName = "Volume" };
+            vol.Controls.Add(Look.Text("Volume", 11, 12, 9.75f, Look.Fg, true));
+            trkVol = new Slider { Location = new Point(70, 6), Size = new Size(152, 32), Value = cfg.Volume, Accent = Look.Acc, Line = Look.Down, AccessibleName = "Volume" };
+            lblVol = Look.Line(222, 12, 36, 20, 9.75f, Look.AccLight);
+            lblVol.Font = Look.Mono(9.75f, false);
+            lblVol.TextAlign = ContentAlignment.MiddleRight;
+            lblVol.Text = cfg.Volume.ToString();
+            trkVol.Changed += () => { cfg.Volume = trkVol.Value; Sound.SetVolume(cfg.Volume); lblVol.Text = trkVol.Value.ToString(); ShowVolume(); };
             trkVol.Released += () => cfg.Save();
-            Controls.Add(trkVol);
-            Controls.Add(lblVol);
+            vol.Controls.Add(trkVol);
+            vol.Controls.Add(lblVol);
+            pnlIn.Controls.Add(vol);
 
-            chkTab = new Toggle("Keys play sounds for everyone", 20, 472, cfg.TabOn);
-            chkTab.CheckedChanged += (s, e) => { cfg.TabOn = trayTab.Checked = chkTab.Checked; cfg.Save(); };
-            Controls.Add(chkTab);
-            chkTray = new Toggle("Closing hides it in the tray", 20, 496, cfg.Tray);
+            var recent = new Card(16, 356, 565, 176, "Recent plays");
+            feed = new Feed(8, 36, 549, 4 * Feed.Row);
+            recent.Controls.Add(feed);
+            pnlIn.Controls.Add(recent);
+
+            cardOffer = new Card(591, 356, 269, 176, "Sounds from friends") { TitleX = 28 };
+            cardOffer.Paint += (s, e) =>
+            {
+                var g = e.Graphics;
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                Color dot = offer != null ? Look.Warn : net.Waiting > 0 ? Look.Acc : Look.Faint;
+                using (var b = new SolidBrush(dot)) g.FillEllipse(b, 13, 15, 8, 8);
+                if (offer != null) Look.Face(g, offer.Name, false, new RectangleF(12, 42, 30, 30), Look.Bold(10f));
+            };
+            lblOffer = Look.Line(50, 40, 207, 20, 9.75f, Look.Fg);
+            cardOffer.Controls.Add(lblOffer);
+            lblOfferNote = Look.Line(50, 60, 207, 18, 9f, Look.Dim);
+            cardOffer.Controls.Add(lblOfferNote);
+            getting = new Bar(12, 96, 245) { Visible = false };
+            cardOffer.Controls.Add(getting);
+            btnYes = Look.Btn("Accept", 12, 132, 118, 32, true);
+            btnYes.Visible = false;
+            btnYes.Click += (s, e) => Answer(true);
+            cardOffer.Controls.Add(btnYes);
+            btnNo = Look.Btn("No", 139, 132, 118, 32, false);
+            btnNo.Visible = false;
+            btnNo.Click += (s, e) => Answer(false);
+            cardOffer.Controls.Add(btnNo);
+            pnlIn.Controls.Add(cardOffer);
+
+            p.Controls.Add(pnlIn);
+        }
+
+        void BuildSounds(Panel p)
+        {
+            btnAdd = Look.Btn("Add a key", p.Width - 16 - 116, 16, 116, 32, true);
+            ((RoundButton)btnAdd).Icon = "plus";
+            btnAdd.Click += (s, e) => sounds.AddKey();
+            p.Controls.Add(btnAdd);
+            sounds.Location = new Point(16, 60);
+            sounds.Size = new Size(p.Width - 32, p.Height - 76);
+            p.Controls.Add(sounds);
+            sounds.Show();
+        }
+
+        static Label Section(string t, int x, int y) { return Look.Text(t, x - 1, y, 9.75f, Look.Soft, true); }
+
+        void BuildSettings(Panel p)
+        {
+            const int L = 16, LW = 572, R = 598, RW = 262;
+            p.Controls.Add(Section("General", L, 58));
+            var general = new Card(L, 80, LW, 232, "") { AccessibleName = "General" };
+            general.Rule(56);
+            general.Rule(112);
+            general.Rule(168);
+            general.Controls.Add(Look.Text("Your name", 12, 9, 9.75f, Look.Head, false));
+            general.Controls.Add(Look.Text("What friends see in the room", 12, 29, 9f, Look.Dim, false));
+            var name = new Field(LW - 12 - 210, 11, 210, 34);
+            txtName2 = name.Box;
+            txtName2.AccessibleName = "Your name";
+            txtName2.Text = cfg.Name;
+            txtName2.MaxLength = 24;
+            txtName2.TextChanged += (s, e) => NameTyped(txtName2);
+            txtName2.Leave += (s, e) => cfg.Save();
+            general.Controls.Add(name);
+            chkTab = new Toggle("Keys play sounds for everyone", "Also while you are in a game. Keys typed in this window never count.", 0, 56, LW, cfg.TabOn);
+            chkTab.CheckedChanged += (s, e) => KeysOn(chkTab.Checked);
+            general.Controls.Add(chkTab);
+            chkTray = new Toggle("Closing hides it in the tray", "Open it again from its icon next to the clock; right-click the icon to quit.", 0, 112, LW, cfg.Tray);
             chkTray.CheckedChanged += (s, e) => { cfg.Tray = chkTray.Checked; cfg.Save(); };
-            Controls.Add(chkTray);
-            chkHide = new Toggle("Hide my internet address from friends (a bit slower)", 20, 520, cfg.Hide);
+            general.Controls.Add(chkTray);
+            general.Controls.Add(Look.Text("Colours", 12, 177, 9.75f, Look.Head, false));
+            lblColours = Look.Line(12, 197, 300, 18, 9f, Look.Dim);
+            general.Controls.Add(lblColours);
+            swatches = new Swatch[Look.Palettes.Length];
+            for (int i = 0; i < swatches.Length; i++)
+            {
+                var sw = new Swatch(Look.Palettes[i], LW - 12 - (swatches.Length - i) * 36 + 4, 180) { Checked = Look.Palettes[i] == Look.Current };
+                sw.CheckedChanged += (s, e) =>
+                {
+                    var me = (Swatch)s;
+                    if (!me.Checked || Look.Current == me.Palette) return;
+                    cfg.Colours = me.Palette.Name;
+                    cfg.Save();
+                    Look.Use(me.Palette);
+                };
+                swatches[i] = sw;
+                general.Controls.Add(sw);
+            }
+            p.Controls.Add(general);
+
+            p.Controls.Add(Section("Privacy", L, 324));
+            var privacy = new Card(L, 346, LW, 120, "") { AccessibleName = "Privacy" };
+            privacy.Rule(56);
+            chkHide = new Toggle("Hide my internet address from friends (a bit slower)", "Off: friends connect to your PC directly and can see its internet address.", 0, 0, LW, cfg.Hide);
             chkHide.CheckedChanged += (s, e) =>
             {
                 cfg.Hide = chkHide.Checked;
@@ -608,28 +810,125 @@ namespace PartySoundboard
                 net.SetHidden(cfg.Hide);
                 if (net.Room != null) Status(cfg.Hide ? "Hidden. Your presses go through the relay now." : "Connecting to your friends directly again.", false);
             };
-            Controls.Add(chkHide);
+            privacy.Controls.Add(chkHide);
+            privacy.Controls.Add(Look.Text("Relay", 12, 65, 9.75f, Look.Head, false));
+            privacy.Controls.Add(Look.Para("When friends can't connect directly, presses go through ntfy.sh. It takes a limited number of messages a day.", 12, 85, 420, 32, 9f, Look.Dim));
+            lblRelay = Look.Line(LW - 12 - 140, 63, 140, 22, 9.75f, Look.GoodText);
+            lblRelay.TextAlign = ContentAlignment.MiddleRight;
+            privacy.Controls.Add(lblRelay);
+            p.Controls.Add(privacy);
 
-            lblStatus = Look.Line(20, 550, 380, 20, 9.5f, Look.Acc);
-            Controls.Add(lblStatus);
-            lblOffer = Look.Line(20, 585, 230, 20, 9.5f, Look.Dim);
-            Controls.Add(lblOffer);
-            btnYes = Look.Btn("Accept", 256, 580, 76, 28, true);
-            btnYes.Visible = false;
-            btnYes.Click += (s, e) => Answer(true);
-            Controls.Add(btnYes);
-            btnNo = Look.Btn("No", 338, 580, 62, 28, false);
-            btnNo.Visible = false;
-            btnNo.Click += (s, e) => Answer(false);
-            Controls.Add(btnNo);
+            p.Controls.Add(Section("Updates", R, 58));
+            var upd = new Card(R, 80, RW, 150, "") { AccessibleName = "Updates" };
+            upd.Paint += (s, e) =>
+            {
+                var g = e.Graphics;
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                bool newer = Updater.IsNewer(latest) && latest.Ready;
+                Look.Fill(g, newer ? Look.AccSoft : Look.Box, new RectangleF(12, 12, 32, 32), 16);
+                Look.Icon(g, newer ? "upload" : "reset", newer ? Look.AccLight : Look.Head, 20, 20, 16);
+            };
+            lblUpdate = Look.Line(54, 10, RW - 66, 20, 9.75f, Look.Head);
+            lblUpdate.Font = Look.Bold(9.75f);
+            upd.Controls.Add(lblUpdate);
+            lblUpdateNote = Look.Para("", 54, 30, RW - 66, 36, 9f, Look.Dim);
+            upd.Controls.Add(lblUpdateNote);
+            btnUpdate = Look.Btn("Check for updates", 12, 72, RW - 24, 32, false);
+            btnUpdate.Click += (s, e) => CheckUpdate(true);
+            upd.Controls.Add(btnUpdate);
+            upd.Controls.Add(Look.Text("Nothing is installed without your click.", 11, 116, 9f, Look.Dim, false));
+            p.Controls.Add(upd);
 
-            // seen only while the window is hidden
-            trayTab = new MenuItem("Keys play sounds", (s, e) => chkTab.Checked = !chkTab.Checked) { Checked = cfg.TabOn };
-            var open = new MenuItem("Open PartySoundboard", (s, e) => ShowUp()) { DefaultItem = true };
-            tray = new NotifyIcon { Text = "PartySoundboard", Icon = Look.AppIcon(SystemInformation.SmallIconSize), ContextMenu = new ContextMenu(new[] {
-                open, new MenuItem("Play Tab for all", (s, e) => PressTab()), trayTab, new MenuItem("-"), new MenuItem("Quit", (s, e) => Quit()) }) };
-            tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ShowUp(); };
-            tray.BalloonTipClicked += (s, e) => ShowUp();
+            p.Controls.Add(Section("About", R, 242));
+            var about = new Card(R, 264, RW, 202, "") { AccessibleName = "About" };
+            about.Controls.Add(Look.Para("It listens only for Tab and the keys you set. Other keys are ignored and never leave this PC.", 12, 12, RW - 24, 58, 9.75f, Look.Fg));
+            about.Controls.Add(Look.Para("Messages and files are encrypted with keys made from the room code.", 12, 74, RW - 24, 36, 9f, Look.Dim));
+            about.Controls.Add(Look.Text("PartySoundboard " + Updater.Current, 11, 116, 9f, Look.Dim, false));
+            var code = Look.Btn("See the code on GitHub", 12, 158, RW - 24, 32, false);
+            code.Click += (s, e) => { try { Process.Start("https://github.com/LilWage/TabSound"); } catch { Status("Couldn't open the browser.", true); } };
+            about.Controls.Add(code);
+            p.Controls.Add(about);
+            ShowUpdate();
+            ShowRelay();
+            Recolour();
+        }
+
+        // ---- pages and the line at the top
+
+        public void ShowPage(int i)
+        {
+            if (i != 1) sounds.Stop();
+            page = i;
+            for (int k = 0; k < pages.Length; k++) pages[k].Visible = k == i;
+            rail.Chosen = i;
+            if (i == 1) sounds.CanAskAgain = cfg.Refused.Count > 0;
+            Header();
+        }
+
+        /// The page's name, and the line next to it as long as there is room before the page's own buttons.
+        void Header()
+        {
+            lblTitle.Text = Titles[page];
+            lblTitle.Width = TextRenderer.MeasureText(Titles[page], lblTitle.Font).Width + 2;
+            int left = lblTitle.Right + 10, right = page == 0 && net.Room != null ? 64 + chip.Left - 12 : page == 1 ? 64 + btnAdd.Left - 12 : ClientSize.Width - 16;
+            lblStatus.Bounds = new Rectangle(left, 20, right - left, 22);
+            ShowStatus();
+        }
+
+        string Tagline()
+        {
+            if (page == 1) return "Tab and up to ten more keys. Changes are saved right away.";
+            if (page == 2) return "Changes are saved right away, on this PC only.";
+            return net.Room == null ? "Make a room or join a friend's. Then press Tab." : "Press a key and everyone here hears it, even mid-game.";
+        }
+
+        void Status(string s, bool bad)
+        {
+            status = s ?? "";
+            statusBad = bad;
+            statusAt = DateTime.Now;
+            ShowStatus();
+        }
+
+        void ShowStatus()
+        {
+            if (lblStatus == null) return;
+            string t = status != "" ? status : Tagline();
+            Color c = status == "" ? Look.Dim : statusBad ? Look.Bad : Look.AccLight;
+            if (lblStatus.Text != t) lblStatus.Text = t;
+            if (lblStatus.ForeColor != c) lblStatus.ForeColor = c;
+        }
+
+        /// Everything that keeps a colour of the palette takes the new one.
+        void Recolour()
+        {
+            if (trkVol != null) trkVol.Accent = Look.Acc;
+            if (lblVol != null) lblVol.ForeColor = Look.AccLight;
+            if (lblColours != null) lblColours.Text = Look.Current.Name + ": " + Look.Current.Note;
+            ShowStatus();
+            if (sounds != null) sounds.ShowRows();
+            Invalidate(true);
+        }
+
+        void KeysOn(bool on)
+        {
+            if (cfg.TabOn == on && chkTab.Checked == on && swLive.Checked == on) return;
+            cfg.TabOn = on;
+            chkTab.Checked = on;
+            swLive.Checked = on;
+            if (trayTab != null) trayTab.Checked = on;
+            cfg.Save();
+        }
+
+        /// The name can be typed on the first page and in Settings: both show the same.
+        void NameTyped(TextBox from)
+        {
+            var other = from == txtName ? txtName2 : txtName;
+            if (other != null && other.Text != from.Text) other.Text = from.Text;
+            cfg.Name = from.Text;
+            net.Name = Net.Clean(from.Text);
+            rail.Me = Net.Clean(from.Text);
+            RefreshFriends();
         }
 
         /// Back from the tray (or from behind other windows).
@@ -645,11 +944,11 @@ namespace PartySoundboard
 
         void CopyCode()
         {
-            try { Clipboard.SetText(lblCode.Text); Status("Code copied.", false); }
+            try { Clipboard.SetText(lblCode.Text); Status("Code copied. Send it to your friends.", false); }
             catch { Status("Couldn't copy. Try again.", true); }
         }
 
-        public void OpenSounds() { sounds.CanAskAgain = cfg.Refused.Count > 0; sounds.ShowNextTo(this); }
+        public void OpenSounds() { sounds.CanAskAgain = cfg.Refused.Count > 0; ShowPage(1); }
 
         // ---- updates
 
@@ -671,8 +970,8 @@ namespace PartySoundboard
                     ShowUpdate();
                     if (!clicked) return;
                     if (r == null) { AnswerOnButton("Can't check now", Look.Bad); Status("Couldn't ask GitHub for updates. Try again later.", true); }
-                    else if (!Updater.IsNewer(r)) { AnswerOnButton("Latest version ✓", Look.Acc); Status("No update: you have the latest version, " + Updater.Current + ".", false); }
-                    else if (!r.Ready) { AnswerOnButton(r.Tag + " soon", Look.Acc); Status(r.Tag + " is still being prepared. Try again in a few minutes.", false); }
+                    else if (!Updater.IsNewer(r)) { AnswerOnButton("Latest version ✓", Look.GoodText); Status("No update: you have the latest version, " + Updater.Current + ".", false); }
+                    else if (!r.Ready) { AnswerOnButton(r.Tag + " soon", Look.Warn); Status(r.Tag + " is still being prepared. Try again in a few minutes.", false); }
                     else Update(r);
                 });
             });
@@ -692,6 +991,10 @@ namespace PartySoundboard
             bool newer = Updater.IsNewer(latest) && latest.Ready;
             btnUpdate.Text = newer ? "Update to " + latest.Tag : "Check for updates";
             Look.Strong(btnUpdate, newer);
+            lblUpdate.Text = newer ? latest.Tag + " is ready" : latest != null ? "Up to date" : "Not checked yet";
+            lblUpdateNote.Text = "You have " + Updater.Current + ". " + (newer ? "It restarts by itself, in the same room." : "It asks GitHub at start and every 12 hours.");
+            rail.Pages[2].Badge = newer;
+            if (btnUpdate.Parent != null) btnUpdate.Parent.Invalidate(new Rectangle(0, 0, 54, 54));
         }
 
         void Update(Release r)
@@ -749,6 +1052,7 @@ namespace PartySoundboard
             cfg.Save();
             net.Leave(0);
             offer = null;
+            feed.Clear();
             ShowRoom();
             RefreshOffers();
             Status("You left the room.", false);
@@ -761,23 +1065,48 @@ namespace PartySoundboard
             pnlIn.Visible = r != null;
             pnlOut.Visible = r == null;
             RefreshFriends();
+            if (pages != null) Header();
         }
 
         void RefreshFriends()
         {
             if (lstFriends == null) return;
             var rows = new List<string[]>();
+            var list = net.Friends();
             if (net.Room == null) rows.Add(new[] { "Create a room or join one." });
             else
             {
-                var list = net.Friends();
                 var back = net.RelayBack;
                 rows.Add(new[] { "●" + Net.Clean(net.Name), "you", net.Presses.ToString() });
                 foreach (var f in list)
                     rows.Add(new[] { (f.Direct ? "●" : "○") + f.Name, f.Direct ? "direct" + (f.Rtt >= 0 ? ", " + f.Rtt + " ms" : "") : back != null ? "relay back " + back.Value.ToString("HH:mm") : "through the relay", f.Presses.ToString() });
-                if (list.Count == 0) rows.Add(new[] { back != null ? "Friends show up when the relay is back, at " + back.Value.ToString("HH:mm") + "." : "Waiting for friends to join…" });
+                if (list.Count == 0) rows.Add(new[] { back != null ? "Friends show up when the relay is back, at " + back.Value.ToString("HH:mm") + "." : "Waiting for friends to join… Send them the code above." });
             }
             lstFriends.ShowRows(rows.ToArray());
+
+            // the numbers at the top
+            int direct = list.Count(f => f.Direct), relay = list.Count - direct;
+            string[] how = list.Count == 0 ? new[] { "Just you so far" } : relay == 0 ? new[] { direct + " direct" } : direct == 0 ? new[] { relay + " via relay" } : new[] { direct + " direct", "·", relay + " via relay" };
+            Color[] colours = list.Count == 0 ? new[] { Look.Dim } : relay == 0 ? new[] { Look.GoodText } : direct == 0 ? new[] { Look.Warn } : new[] { Look.GoodText, Look.Dim, Look.Warn };
+            stats.Set(0, (list.Count + 1).ToString(), "in the room", how, colours);
+            int total = net.Presses + list.Sum(f => f.Presses);
+            var most = list.OrderByDescending(f => f.Presses).FirstOrDefault();
+            string lead = total == 0 ? "Nobody pressed yet" : most != null && most.Presses > net.Presses ? most.Name + " leads with " + most.Presses : "You lead with " + net.Presses;
+            stats.Set(1, total.ToString(), total == 1 ? "press" : "presses", new[] { lead }, new[] { Look.Dim });
+            ShowVolume();
+        }
+
+        void ShowVolume() { if (stats != null) stats.Set(2, cfg.Volume + "%", "volume", new[] { "On this PC only" }, new[] { Look.Dim }); }
+
+        /// Whether the relay still takes messages today.
+        void ShowRelay()
+        {
+            if (lblRelay == null) return;
+            var back = net.RelayBack;
+            string t = back != null ? "Back at " + back.Value.ToString("HH:mm") : cfg.Hide ? "In use for all" : "Ready";
+            Color c = back != null ? Look.Warn : Look.GoodText;
+            if (lblRelay.Text != t) lblRelay.Text = t;
+            if (lblRelay.ForeColor != c) lblRelay.ForeColor = c;
         }
 
         // ---- sounds
@@ -789,6 +1118,17 @@ namespace PartySoundboard
             catch { if (File.Exists(cfg.Sound)) tab.Alone = Path.GetFileName(cfg.Sound); }
             main = tab.Sound != null && tab.Sound.Ref.Hash != Sound.DefaultHash ? tab.Sound : null;
         }
+
+        /// The Tab card on the Room page.
+        void ShowTab()
+        {
+            if (lblTab == null) return;
+            bool usual = tab.Sound != null && tab.Sound.Ref.Hash == Sound.DefaultHash;
+            lblTab.Text = usual ? "scoreboard" : tab.Sound != null ? tab.Sound.Ref.Title : tab.Alone != "" ? tab.Alone : "File is gone";
+            lblTab.ForeColor = tab.Sound != null || tab.Alone != "" ? Look.Head : Look.Bad;
+            lblTabNote.Text = usual ? "The default: everyone has it" : tab.Sound != null ? SoundFormat.SizeText(tab.Sound.Ref.Size) + " · friends accept it once" : tab.Alone != "" ? "Only you hear this one" : "Choose it again in Sounds";
+        }
+
         void ShareMine()
         {
             var m = main;
@@ -814,9 +1154,12 @@ namespace PartySoundboard
             cfg.Save();
             WatchKeys();
             ShareMine();
+            ShowTab();
         }
 
-        void PressTab() { var m = main; net.Play(m == null ? null : m.Ref, false); }
+        void PressTab() { var m = main; lastKey = "Tab"; net.Play(m == null ? null : m.Ref, false); }
+
+        string lastKey = "";
 
         /// A key from the list was pressed.
         public void Press(Combo c)
@@ -824,11 +1167,13 @@ namespace PartySoundboard
             if (c.IsNone) return;
             if (c.Equals(Combo.Tab)) { PressTab(); return; }
             var k = keys.FirstOrDefault(x => x.Key.Equals(c) && x.Sound != null);
-            if (k != null) net.Play(k.Sound.Ref, true);
+            if (k != null) { lastKey = c.Name; net.Play(k.Sound.Ref, true); }
         }
 
         void OnPlayed(string who, bool me, SoundRef s, bool extra)
         {
+            // what was played, for the list on the Room page: the key only for one's own presses and for Tab
+            if (net.Room != null) feed.Add(me ? Net.Clean(net.Name) : who, me, s == null ? "scoreboard" : s.Title, me ? lastKey : extra ? "" : "Tab");
             string path = cfg.Sound, what = "it";
             if (s != null)
             {
@@ -865,6 +1210,7 @@ namespace PartySoundboard
                 tab.Sound = null;
                 tab.Alone = "";
                 sounds.ShowRows();
+                ShowTab();
                 err = "The Tab sound is gone. Choose it again in Sounds.";
             }
             RefreshFriends();
@@ -899,20 +1245,34 @@ namespace PartySoundboard
                 offerSince = DateTime.UtcNow;
             }
             int waiting = net.Waiting;
-            string text = offer != null ? offer.Name + ": " + (offer.Sounds.Length == 1 ? offer.Sounds[0].Title : offer.Sounds.Length + " sounds") + " (" + SoundFormat.SizeText(offer.Sounds.Sum(x => (long)x.Size)) + ")"
+            string what = offer == null ? "" : offer.Sounds.Length == 1 ? offer.Sounds[0].Title : offer.Sounds.Length + " sounds";
+            string size = offer == null ? "" : SoundFormat.SizeText(offer.Sounds.Sum(x => (long)x.Size));
+            offerText = offer != null ? offer.Name + ": " + what + " (" + size + ")"
                 : waiting > 0 ? "Getting " + (waiting == 1 ? "a sound" : waiting + " sounds") + "…" : "Sounds from friends show up here.";
-            var c = offer != null ? Look.Fg : Look.Dim;
+            // the card: who shares what, with Accept and No; a bar while sounds arrive; or that nothing waits
+            string text = offer != null ? offer.Name + " shares " + what : waiting > 0 ? offerText : "Nothing waiting. A friend's new sound shows up here first.";
+            string note = offer != null ? size + " · fetched only if you accept" : waiting > 0 ? "From friends in this room" : "";
+            var bounds = offer != null ? new Rectangle(50, 40, 207, 20) : waiting > 0 ? new Rectangle(12, 40, 245, 20) : new Rectangle(12, 40, 245, 40);
+            var c = offer != null || waiting > 0 ? Look.Fg : Look.Dim;
+            bool changed = lblOffer.Text != text || lblOffer.Bounds != bounds;
             if (lblOffer.Text != text) lblOffer.Text = text;
+            if (lblOffer.Bounds != bounds) lblOffer.Bounds = bounds;
             if (lblOffer.ForeColor != c) lblOffer.ForeColor = c;
+            if (lblOfferNote.Text != note) lblOfferNote.Text = note;
+            lblOfferNote.Visible = note != "";
+            lblOfferNote.Left = offer != null ? 50 : 12;
+            lblOfferNote.Width = offer != null ? 207 : 245;
+            getting.Visible = offer == null && waiting > 0;
             if (btnYes.Visible != (offer != null))
             {
                 btnYes.Visible = btnNo.Visible = offer != null;
-                Invalidate(Scrolled(new Rectangle(Footer.X, Footer.Y, 6, Footer.Height))); // the mark that a friend asks
+                changed = true;
             }
+            if (changed) cardOffer.Invalidate(new Rectangle(0, 0, 50, 80)); // the dot and the picture
 
             // in the tray nobody sees that
             string key = offer == null ? "" : offer.Id + offer.Sounds.Length;
-            if (tray.Visible && key != "" && key != balloonFor) tray.ShowBalloonTip(5000, offer.Name + " shares " + (offer.Sounds.Length == 1 ? offer.Sounds[0].Title : offer.Sounds.Length + " sounds"), "Click here to accept or refuse.", ToolTipIcon.None);
+            if (tray.Visible && key != "" && key != balloonFor) tray.ShowBalloonTip(5000, offer.Name + " shares " + what, "Click here to accept or refuse.", ToolTipIcon.None);
             balloonFor = key;
         }
 
@@ -946,29 +1306,16 @@ namespace PartySoundboard
 
         // ---- window
 
-        void Status(string s, bool bad)
-        {
-            lblStatus.ForeColor = bad ? Look.Bad : Look.Acc;
-            lblStatus.Text = s;
-            statusAt = DateTime.Now;
-        }
-
         void Ui(Action a)
         {
             try { if (IsHandleCreated && !IsDisposed) BeginInvoke(a); } catch { }
         }
 
-        Rectangle Scrolled(Rectangle r) { r.Offset(AutoScrollPosition); return r; }
-
-        protected override void OnPaint(PaintEventArgs e)
+        /// While Sounds waits for a key, every key goes there, wherever the keyboard is.
+        protected override bool ProcessCmdKey(ref Message m, Keys keyData)
         {
-            base.OnPaint(e);
-            var g = e.Graphics;
-            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            g.DrawIcon(head, Scrolled(Head));
-            var card = Scrolled(Footer);
-            Look.Fill(g, Look.Card, card, 8);
-            if (offer != null) Look.Fill(g, Look.Acc, new RectangleF(card.X, card.Y + 9, 3, card.Height - 18), 1.5f);
+            if (sounds.IsCapturing && sounds.TakeKey(ref m, keyData)) return true;
+            return base.ProcessCmdKey(ref m, keyData);
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -1018,7 +1365,7 @@ namespace PartySoundboard
                 {
                     // typing in our own windows doesn't count
                     var c = trigger.Press(vk, up, RawKeys.Held(), DateTime.UtcNow);
-                    if (!c.IsNone && chkTab.Checked && !RawKeys.OursInFront()) Press(c);
+                    if (!c.IsNone && cfg.TabOn && !RawKeys.OursInFront()) Press(c);
                 }
             }
             base.WndProc(ref m);
@@ -1030,7 +1377,7 @@ namespace PartySoundboard
             if (cfg.Tray && !quitting && screenshot == null && e.CloseReason == CloseReason.UserClosing)
             {
                 e.Cancel = true;
-                sounds.Hide();
+                sounds.Stop();
                 tray.Visible = true;
                 Hide();
                 if (!cfg.TrayTold)
@@ -1047,7 +1394,14 @@ namespace PartySoundboard
             uiTimer.Stop();
             net.Dispose();
             Sound.Close();
+            Look.Changed -= Recolour;
             base.OnFormClosing(e);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            Look.Changed -= Recolour;
+            base.Dispose(disposing);
         }
     }
 
