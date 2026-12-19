@@ -812,7 +812,7 @@ namespace PartySoundboard
             };
             privacy.Controls.Add(chkHide);
             privacy.Controls.Add(Look.Text("Relay", 12, 65, 9.75f, Look.Head, false));
-            privacy.Controls.Add(Look.Para("When friends can't connect directly, presses go through ntfy.sh. It takes a limited number of messages a day.", 12, 85, 420, 32, 9f, Look.Dim));
+            privacy.Controls.Add(Look.Para("When friends can't connect directly, presses go through ntfy.sh, which takes 250 messages a day from each connection.", 12, 85, 420, 32, 9f, Look.Dim));
             lblRelay = Look.Line(LW - 12 - 140, 63, 140, 22, 9.75f, Look.GoodText);
             lblRelay.TextAlign = ContentAlignment.MiddleRight;
             privacy.Controls.Add(lblRelay);

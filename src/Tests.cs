@@ -159,7 +159,8 @@ namespace PartySoundboard
             string before = settings(); byte[] old = File.ReadAllBytes(exe);
             var a = System.Diagnostics.Process.Start(exe, "--local"); IntPtr w = IntPtr.Zero;
             Ok("opens", Wait(() => { w = FindWindowW(null, "PartySoundboard"); return w != IntPtr.Zero && IsWindowVisible(w); }, 8000));
-            Func<string, IntPtr> button = t => FindWindowExW(w, IntPtr.Zero, null, t);
+            Func<string, IntPtr> button = t => Find(w, t, "BUTTON");
+            PostMessageW(button("Settings"), 0xF5, IntPtr.Zero, IntPtr.Zero); Thread.Sleep(300); // the page with the updates
             PostMessageW(button("Check for updates"), 0xF5, IntPtr.Zero, IntPtr.Zero); // a click; the checksum is wrong
             Ok("offers it", Wait(() => button("Update to v9.9") != IntPtr.Zero, 8000)); Thread.Sleep(1000);
             Ok("a damaged download isn't installed", !a.HasExited && old.SequenceEqual(File.ReadAllBytes(exe)) && Directory.GetFiles(dir, "*.new").Length == 0);
@@ -170,6 +171,7 @@ namespace PartySoundboard
             uint id; GetWindowThreadProcessId(w, out id); var n = System.Diagnostics.Process.GetProcessById((int)id);
             Ok("it is the new program", !old.SequenceEqual(File.ReadAllBytes(exe)) && string.Equals(n.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase));
             Ok("still in the room", Wait(() => Label(w, code), 4000));
+            PostMessageW(button("Settings"), 0xF5, IntPtr.Zero, IntPtr.Zero); Thread.Sleep(300);
             PostMessageW(button("Check for updates"), 0xF5, IntPtr.Zero, IntPtr.Zero); Thread.Sleep(1500);
             Ok("and up to date", Label(w, "No update: you have the latest version, v9.9."));
             Ok("also on the button", button("Latest version ✓") != IntPtr.Zero);
@@ -189,10 +191,24 @@ namespace PartySoundboard
         static extern bool EnumChildWindows(IntPtr parent, EachWindow f, IntPtr l);
         [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
         static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
-        static bool Label(IntPtr w, string text)
+        static bool Label(IntPtr w, string text) { return Find(w, text, null) != IntPtr.Zero; }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
+
+        /// A window inside w, however deep (the pages are inside the main window), with this text and a class name
+        /// that contains cls (WinForms names its classes like WindowsForms10.BUTTON.app.0.1234_r9_ad1).
+        static IntPtr Find(IntPtr w, string text, string cls)
         {
-            bool found = false;
-            EnumChildWindows(w, (h, l) => { var s = new StringBuilder(200); GetWindowTextW(h, s, 200); if (s.ToString() == text) found = true; return true; }, IntPtr.Zero);
+            IntPtr found = IntPtr.Zero;
+            EnumChildWindows(w, (h, l) =>
+            {
+                var s = new StringBuilder(200); GetWindowTextW(h, s, 200);
+                if (s.ToString() != text) return true;
+                var c = new StringBuilder(200); GetClassNameW(h, c, 200);
+                if (cls != null && c.ToString().IndexOf(cls, StringComparison.OrdinalIgnoreCase) < 0) return true;
+                found = h; return false;
+            }, IntPtr.Zero);
             return found;
         }
 
@@ -229,7 +245,8 @@ namespace PartySoundboard
                 {
                     var d = System.Diagnostics.Process.Start(exe, "--local"); IntPtr dw = IntPtr.Zero;
                     Wait(() => { dw = FindWindowW(null, "PartySoundboard"); return dw != IntPtr.Zero && IsWindowVisible(dw); }, 8000);
-                    IntPtr box = FindWindowExW(dw, IntPtr.Zero, null, "Hide my internet address from friends (a bit slower)");
+                    PostMessageW(Find(dw, "Settings", "BUTTON"), 0xF5, IntPtr.Zero, IntPtr.Zero); Thread.Sleep(300); // the page it is on
+                    IntPtr box = Find(dw, "Hide my internet address from friends (a bit slower)", "BUTTON");
                     // a click flips what it was: the second time that is only right if the first was remembered
                     bool expect = round == 0 ? on : !on;
                     SendMessageW(box, 0xF5, IntPtr.Zero, IntPtr.Zero);
@@ -448,9 +465,10 @@ namespace PartySoundboard
             Ok("too fast: goes on", goesOn);
             foreach (var q in new[] { me, pal, third, lou }) q.Net.Dispose(); relay.Stop();
             // what the window says fits into it
-            using (var small = new System.Drawing.Font("Segoe UI", 9.5f)) foreach (var t in new[] { "Today's relay messages are used up. Back at 18:26.", "Too fast for the relay. It is back in a few seconds.", "Only direct friends heard it. The relay is back at 18:26.", "No update: you have the latest version, v10.10.10.", "Connecting to your friends directly again.", "Hidden. Your presses go through the relay now.", "Couldn't ask GitHub for updates. Try again later.",
+            // the line at the top is narrowest on the Room page in a room: 470 pixels, with room to spare
+            using (var small = new System.Drawing.Font("Segoe UI", 9.75f)) foreach (var t in new[] { "Today's relay messages are used up. Back at 18:26.", "Too fast for the relay. It is back in a few seconds.", "Only direct friends heard it. The relay is back at 18:26.", "No update: you have the latest version, v10.10.10.", "Connecting to your friends directly again.", "Hidden. Your presses go through the relay now.", "Couldn't ask GitHub for updates. Try again later.",
                 "Couldn't find this PC's address. The relay still works.", "The relay isn't answering. Trying again.", "The relay can't be reached. Trying again.", "The relay takes no more files for now. Try again later.", "The Tab sound is gone. Choose it again in Sounds.", "Your settings couldn't be read. Restart the app.", "Settings couldn't be saved: the file is in use.", "Only you heard that: nobody else is here." })
-                Ok("fits: " + t, System.Windows.Forms.TextRenderer.MeasureText(t, small).Width <= 380);
+                Ok("fits: " + t, System.Windows.Forms.TextRenderer.MeasureText(t, small).Width <= 440);
 
             // from an older version, without counts
             Func<string, string> box2 = t => Convert.ToBase64String(room2.Seal(Encoding.UTF8.GetBytes(t)));
