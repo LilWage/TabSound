@@ -339,7 +339,8 @@ namespace PartySoundboard
                 string none = string.Join(" ", letters.Where((c, i) => glyphs[i] == 0xFFFF).Select(c => ((int)c).ToString("X4"))); Ok(name + " has all " + letters.Length + " letters it should; not: " + none, letters.Length > 1000 && none == "");
                 SelectObject(dc, old); DeleteObject(h); DeleteDC(dc);
 
-                // drawn into a buffer and copied from there, as in the window; a label and a text box draw themselves
+                // drawn into a buffer and copied from there, as in the window; a label and a text box draw themselves. (On a
+                // picture with transparency, Windows mixes the edges with an almost black of its own: up to 2 of 255 apart.)
                 var rgb = System.Drawing.Imaging.PixelFormat.Format24bppRgb; var all = new Rectangle(0, 0, 300, 30); const string say = "Everyone hears it, 123";
                 Action<Bitmap, TextRenderingHint?> buffered = (pic, hint) =>
                 {
@@ -354,9 +355,10 @@ namespace PartySoundboard
                 };
                 Grey(name, Edges(rgb, pic => buffered(pic, null)));
                 using (var l = new Words { AutoSize = false, Size = all.Size, BackColor = Color.Black, ForeColor = Color.White, Font = f, Text = say }) Grey(name + " in a label", Edges(rgb, pic => l.DrawToBitmap(pic, all)));
-                using (var box = new TextBox { BorderStyle = BorderStyle.None, Width = 300, BackColor = Color.Black, ForeColor = Color.White, Font = f, Text = say })
+                using (var w = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(-2000, -2000, 320, 80) }) // only drawn in a window that is open
+                using (var box = new TextBox { BorderStyle = BorderStyle.None, Width = 300, BackColor = Color.Black, ForeColor = Color.White, Font = f, Text = say, TabIndex = 1 })
                 {
-                    Look.Smooth(box); Grey(name + " in a text box", Edges(rgb, pic => box.DrawToBitmap(pic, new Rectangle(0, 0, box.Width, box.Height))));
+                    Look.Smooth(box); w.Controls.Add(new Button { Top = 40, TabIndex = 0 }); w.Controls.Add(box); w.Show(); Application.DoEvents(); Grey(name + " in a text box", Edges(rgb, pic => box.DrawToBitmap(pic, new Rectangle(0, 0, box.Width, box.Height))));
                 }
                 Console.WriteLine("  " + name + " with ClearType: " + Count(Edges(rgb, pic => buffered(pic, TextRenderingHint.ClearTypeGridFit))) + "; on a picture with transparency: "
                     + Count(Edges(System.Drawing.Imaging.PixelFormat.Format32bppArgb, pic => { using (var g = Graphics.FromImage(pic)) { g.Clear(Color.Black); Look.Draw(g, say, f, all, Color.White, Look.OneLine); } })));
