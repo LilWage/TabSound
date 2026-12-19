@@ -986,10 +986,11 @@ namespace PartySoundboard
             var photo = Picture.Open(file, out why);
             if (photo == null) { Status(why, true); return; }
             ShowPage(2);
-            cropper = new Cropper(photo, Net.Clean(cfg.Name), pages[2].Bounds);
+            cropper = new Cropper(photo, Net.Clean(cfg.Name), Look.At(pages[2]));
             cropper.Used += b => { ShowPage(2); SetPicture(b); };
             cropper.Cancelled += () => ShowPage(2);
             Controls.Add(cropper);
+            Look.Rescale(this, Look.Scale); // it is written in units, like everything
             pages[2].Visible = false;
             cropper.View.Focus();
             status = "";
@@ -1144,6 +1145,7 @@ namespace PartySoundboard
         {
             net.Name = Net.Clean(txtName.Text);
             net.Join(r);
+            noPicture.Clear();
             cfg.LastCode = r.Code;
             cfg.Save();
             ShowRoom();

@@ -118,9 +118,11 @@ namespace PartySoundboard
         /// Round, with a thin line around it, so a dark picture doesn't get lost on the black.
         public void Paint(Graphics g, RectangleF r)
         {
-            using (var b = new TextureBrush(At(Math.Max(1, (int)Math.Round(r.Width))), WrapMode.TileFlipXY))
+            int size = Math.Max(1, (int)Math.Round(r.Width * Look.Scale)); // in pixels of the screen
+            using (var b = new TextureBrush(At(size), WrapMode.TileFlipXY))
             {
                 b.TranslateTransform(r.X, r.Y);
+                b.ScaleTransform(r.Width / size, r.Height / size);
                 g.FillEllipse(b, r);
             }
             using (var p = new Pen(Look.Stroke, 1)) g.DrawEllipse(p, r.X + .5f, r.Y + .5f, r.Width - 1, r.Height - 1);
@@ -257,21 +259,21 @@ namespace PartySoundboard
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g = e.Graphics;
+            int W, H;
+            var g = Look.Start(e, this, out W, out H);
             g.Clear(BackColor);
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            var r = new RectangleF(3, 3, Width - 6, Height - 6);
+            var r = new RectangleF(3, 3, W - 6, H - 6);
             Look.Face(g, who, true, r, letter, face);
             if (over) using (var b = new SolidBrush(Color.FromArgb(40, Color.White))) g.FillEllipse(b, r);
             // a small plus says that it can be clicked
             if (face == null || over)
             {
-                var dot = new RectangleF(Width - 17, Height - 17, 16, 16);
+                var dot = new RectangleF(W - 17, H - 17, 16, 16);
                 using (var b = new SolidBrush(BackColor)) g.FillEllipse(b, RectangleF.Inflate(dot, 1, 1));
                 using (var b = new SolidBrush(Look.Acc)) g.FillEllipse(b, dot);
                 Look.Icon(g, "plus", Look.Ink, dot.X + 3, dot.Y + 3, 10);
             }
-            if (Focused && ShowFocusCues) using (var p = new Pen(Look.Acc, 2)) g.DrawEllipse(p, 1, 1, Width - 2, Height - 2);
+            if (Focused && ShowFocusCues) using (var p = new Pen(Look.Acc, 2)) g.DrawEllipse(p, 1, 1, W - 2, H - 2);
         }
     }
 
@@ -346,26 +348,25 @@ namespace PartySoundboard
         {
             base.OnKeyDown(e);
             // the round window goes where the arrow points
-            if (e.KeyCode == Keys.Left) MoveBy(8, 0);
-            if (e.KeyCode == Keys.Right) MoveBy(-8, 0);
-            if (e.KeyCode == Keys.Up) MoveBy(0, 8);
-            if (e.KeyCode == Keys.Down) MoveBy(0, -8);
+            int step = Look.Px(8);
+            if (e.KeyCode == Keys.Left) MoveBy(step, 0);
+            if (e.KeyCode == Keys.Right) MoveBy(-step, 0);
+            if (e.KeyCode == Keys.Up) MoveBy(0, step);
+            if (e.KeyCode == Keys.Down) MoveBy(0, -step);
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g = e.Graphics;
+            int W, H;
+            var g = Look.Start(e, this, out W, out H);
             g.Clear(BackColor);
-            g.PixelOffsetMode = PixelOffsetMode.Half;
             g.InterpolationMode = drag ? InterpolationMode.Bilinear : InterpolationMode.HighQualityBilinear;
-            g.DrawImage(photo, new RectangleF(0, 0, Width, Height), Part, GraphicsUnit.Pixel);
-            g.PixelOffsetMode = PixelOffsetMode.Default;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            var r = new RectangleF(1, 1, Width - 2, Height - 2);
+            g.DrawImage(photo, new RectangleF(0, 0, W, H), Part, GraphicsUnit.Pixel);
+            var r = new RectangleF(1, 1, W - 2, H - 2);
             using (var around = new GraphicsPath())
             using (var dark = new SolidBrush(Color.FromArgb(170, Look.Card)))
             {
-                around.AddRectangle(new RectangleF(-1, -1, Width + 2, Height + 2));
+                around.AddRectangle(new RectangleF(-1, -1, W + 2, H + 2));
                 around.AddEllipse(r); // a hole in it
                 g.FillPath(dark, around);
             }
@@ -410,7 +411,6 @@ namespace PartySoundboard
             {
                 // as in the list of people, and larger
                 var g = e.Graphics;
-                g.SmoothingMode = SmoothingMode.AntiAlias;
                 Look.Fill(g, Look.Bg, new RectangleF(x, 212, w, 48), Look.Radius);
                 Look.Face(g, this.name, true, new RectangleF(x + 12, 225, 22, 22), body, now);
                 Look.Draw(g, this.name, body, new Rectangle(x + 42, 212, w - 110, 48), Look.Fg, Look.OneLine);
@@ -425,7 +425,7 @@ namespace PartySoundboard
             no.Click += (s, e) => Cancel();
             card.Controls.Add(no);
             Controls.Add(card);
-            view.Moved += () => { Preview(); card.Invalidate(new Rectangle(x, 212, w, 48)); };
+            view.Moved += () => { Preview(); card.Invalidate(Look.Px(new Rectangle(x, 212, w, 48))); };
             Preview();
         }
 
