@@ -4,7 +4,9 @@ Press a key and the same sound plays on every friend's PC at once, also while yo
 **Tab** works right away; up to ten more keys can have their own sounds.
 A small Windows app: one file, no installer, no account. (It used to be called TabSound.)
 
-![The PartySoundboard window](docs/screenshot.png) ![The window for the sounds](docs/sounds.png)
+![The Room page: who is in the room, your Tab sound, recent plays and sounds from friends](docs/screenshot.png)
+
+![The Sounds page: Tab and ten more keys](docs/sounds.png) ![The Settings page, with six colour pairs](docs/settings.png)
 
 ## Start
 
@@ -21,22 +23,27 @@ A small Windows app: one file, no installer, no account. (It used to be called T
 - **Tab** plays the sound for everyone. The game still gets the key.
 - Alt+Tab, Shift+Tab (Steam overlay), Ctrl+Tab, Win+Tab and keys pressed inside PartySoundboard itself don't count.
 - Only one sound plays at a time: a new one takes over from the one before.
-- **In the room** shows who is in, how they are connected, and how many times everyone has pressed a key since
-  opening PartySoundboard.
-- Tick **Closing hides it in the tray** to keep it going without the window. Click its icon next to the
+- The bar on the left opens the pages **Room**, **Sounds** and **Settings**. The switch at its foot (**Live**) turns
+  all keys off and on, for example while you type in a game's chat.
+- The **Room** page shows how many are in the room and how they are connected (directly or through the relay, with the
+  delay), how many times everyone has pressed a key since opening PartySoundboard, and what was played lately.
+- Turn on **Closing hides it in the tray** in Settings to keep it going without the window. Click its icon next to the
   clock to open it again; right-click it to quit.
+- Settings also has six colour pairs, from Blurple to Mono. The window is black, for OLED screens too.
 - If it does nothing in a game that runs as administrator, start PartySoundboard as administrator too.
 
 ### Your sounds
 
-Click **Sounds...**. **Tab** is the first row and comes with a short "scoreboard doesn't matter" clip; ten more keys can be
+Open **Sounds**. **Tab** is the first row and comes with a short "scoreboard doesn't matter" clip; ten more keys can be
 added below it:
 
-1. Click **Set key** and press one: Ctrl, Shift or Alt together with another key, or F1 to F12 or a number pad key alone.
-   (Shift with a letter or digit also plays when you type a capital, like in a chat.)
-2. Click **Choose a sound...**, or drop files onto the window.
+1. Click **Add a key** (or **Set key** in a row) and press one: Ctrl, Shift or Alt together with another key, or F1 to
+   F12 or a number pad key alone. (Shift with a letter or digit also plays when you type a capital, like in a chat.)
+2. Click **Choose a sound...**, or drop files onto the page.
 
-▶ plays it only for you, ✕ empties the row (or gives Tab its default clip back). Changes are saved right away.
+▶ plays it only for you, the bin empties the row, and ↺ gives Tab its default clip back. Changes are saved right away.
+The page works with the keyboard too: the Tab key goes from button to button, row by row (it plays nothing in
+PartySoundboard itself), and Esc stops waiting for a key.
 
 Almost any sound file works, like mp3, wav, ogg (also voice messages), m4a, flac or wma, and the sound of a video like mp4. Up
 to about two minutes fit. Whatever friends couldn't play is converted to mp3 or wav on your PC. A copy is kept in the `sounds`
@@ -44,15 +51,15 @@ folder next to the program, so the original can be moved or deleted.
 
 ### Sounds from friends
 
-When a friend puts a new sound on a key, also on Tab, the bottom of the window asks whether you want it. **Accept** fetches it
-once; from then on their key plays it on your PC. **No** keeps it away, and **Ask again about refused ones** brings the
-question back. Nothing is fetched before you accept; until then their Tab plays your own Tab sound. The friend has to be in
+When a friend puts a new sound on a key, also on Tab, the **Sounds from friends** card on the Room page asks whether you
+want it. **Accept** fetches it once; from then on their key plays it on your PC. **No** keeps it away, and **Ask again**
+on the Sounds page brings the question back. Nothing is fetched before you accept; until then their Tab plays your own Tab sound. The friend has to be in
 the room while you fetch it. Only share sounds you are allowed to share.
 
 ### Updates
 
-PartySoundboard asks GitHub for a newer version when it starts, and every 12 hours. If there is one, the button in the
-corner turns into **Update to v...**. One click downloads it, checks it against GitHub's checksum, swaps the program
+PartySoundboard asks GitHub for a newer version when it starts, and every 12 hours. If there is one, a dot shows on
+**Settings** in the bar, and the button there turns into **Update to v...**. One click downloads it, checks it against GitHub's checksum, swaps the program
 and starts it again. Your name, room, keys, sounds and other settings stay. Nothing is installed without that click.
 
 To move on from TabSound, download `PartySoundboard.zip` once and put `PartySoundboard.exe` into the old folder: name, room
@@ -106,8 +113,10 @@ On GitHub, the version comes from the release's tag (like `v2.0`); otherwise fro
 
 | File | What is in it |
 | --- | --- |
-| `MainWindow.cs` | the window, the settings, the start |
-| `SoundsWindow.cs` | the window for the sounds |
+| `MainWindow.cs` | the window with its pages, the settings, the start |
+| `SoundsWindow.cs` | the Sounds page |
+| `Look.cs` | the colours and colour pairs, the dark window frame, and the buttons, switches, cards and fields it draws |
+| `Dashboard.cs` | the numbers, recent plays and pictures of the Room page |
 | `Keys.cs` | noticing the keys |
 | `Sounds.cs` | sound files and playing them |
 | `Convert.cs`, `Vorbis.cs` | turning other files into mp3 or wav |

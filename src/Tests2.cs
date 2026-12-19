@@ -358,7 +358,20 @@ namespace PartySoundboard
         static void PumpFor(int ms) { PumpUntil(() => false, ms); }
 
         static IEnumerable<Control> All(Control c) { return c.Controls.Cast<Control>().SelectMany(x => new[] { x }.Concat(All(x))); }
-        static string Places(Form f) { return f.ClientSize + " " + string.Join("\n", All(f).Select((c, i) => i + " " + c.GetType().Name + " " + c.Bounds)); }
+        /// Where everything is, but for what moves on purpose: the line at the top (it is as wide as the page leaves
+        /// room for) and the text in the card of friends' sounds (beside a picture while one is offered).
+        static string Places(Form f) { return f.ClientSize + " " + string.Join("\n", All(f).Where(c => !(c is Label && (c.Parent == f || (c.Parent is Card && ((Card)c.Parent).Title == "Sounds from friends")))).Select((c, i) => i + " " + c.GetType().Name + " " + c.Bounds)); }
+        static bool Shown(Control c) { for (var p = c; p != null; p = p.Parent) if (!p.Visible && !(p is Form && p.Parent == null)) return false; return true; }
+
+        /// Whether a control is set to show, also before its window has been shown, when Visible still says false.
+        static readonly System.Reflection.MethodInfo getState = typeof(Control).GetMethod("GetState", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic, null, new[] { typeof(int) }, null);
+        static readonly System.Reflection.FieldInfo isVisible = typeof(Control).GetField("is_visible", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic); // Mono
+        static bool SetToShow(Control c)
+        {
+            if (getState != null) return (bool)getState.Invoke(c, new object[] { 2 }); // STATE_VISIBLE
+            return isVisible != null ? (bool)isVisible.GetValue(c) : c.Visible;
+        }
+        static bool WillShow(Control c) { for (var p = c; p != null && !(p is Form && p.Parent == null); p = p.Parent) if (!SetToShow(p)) return false; return true; }
 
         static Bitmap Shot(Form f) { Application.DoEvents(); var b = new Bitmap(f.Width, f.Height); f.DrawToBitmap(b, new Rectangle(0, 0, f.Width, f.Height)); return b; }
 
@@ -384,18 +397,19 @@ namespace PartySoundboard
 
         static void Fits(string text)
         {
-            using (var small = new Font("Segoe UI", 9.5f)) { int w = TextRenderer.MeasureText(text, small, Size.Empty, TextFormatFlags.NoPrefix).Width; Ok("fits (" + w + "): " + text, w <= 380); }
+            using (var small = new Font("Segoe UI", 9.75f)) { int w = TextRenderer.MeasureText(text, small, Size.Empty, TextFormatFlags.NoPrefix).Width; Ok("fits (" + w + "): " + text, w <= 440); }
         }
 
         static IEnumerable<string> TooLong(Form f)
         {
             foreach (var c in All(f))
             {
-                var l = c as Label; var b = c as Button;
-                if (c.Left == 16 && b != null && c.Text.Length > 0 && TextRenderer.MeasureText(c.Text, c.Font, Size.Empty, TextFormatFlags.NoPrefix).Width > c.Width - 8) yield return c.Text + " on its button";
-                if (c.Text == "" || (l != null && (l.AutoSize || l.AutoEllipsis)) || (b != null && b.AutoEllipsis) || (l == null && b == null)) continue;
-                int w = TextRenderer.MeasureText(c.Text, c.Font, Size.Empty, TextFormatFlags.NoPrefix).Width;
-                if (w > c.Width - (b != null ? 4 : 0)) yield return c.Text + " (" + w + " in " + c.Width + ")";
+                var l = c as Label; var b = c as Button; var r = b as RoundButton;
+                if (!Shown(c) || c.Text == "" || (l != null && (l.AutoSize || l.AutoEllipsis)) || (b != null && b.AutoEllipsis) || (l == null && b == null) || c is RailButton) continue;
+                if (r != null && (r.Kind == RoundButton.Kinds.Play || r.Kind == RoundButton.Kinds.Clear || r.Kind == RoundButton.Kinds.Reset)) continue; // only a symbol
+                bool lines = l != null && l.Height >= 2 * l.Font.Height;
+                var size = TextRenderer.MeasureText(c.Text, c.Font, lines ? new Size(c.Width, 0) : Size.Empty, TextFormatFlags.NoPrefix | (lines ? TextFormatFlags.WordBreak : 0));
+                if (size.Width + (r != null && r.Icon != null ? 21 : 0) > c.Width - (b != null ? 16 : 0) || size.Height > c.Height + 2) yield return c.Text + " (" + size + " in " + c.Size + ")";
             }
         }
 
@@ -409,9 +423,11 @@ namespace PartySoundboard
             try
             {
                 var f = new MainForm(new[] { "--local" }); f.Show(); PumpFor(300);
-                var w = f.SoundsForm; w.ShowNextTo(f); PumpFor(200);
+                var w = f.SoundsForm; f.ShowPage(0); PumpFor(200);
                 Func<Form, string, Control> find = (form, text) => All(form).First(c => c.Text == text);
-                Control status = All(f).First(c => c.Bounds == new Rectangle(20, 550, 380, 20)), offer = All(f).First(c => c.Bounds == new Rectangle(20, 585, 230, 20)), yes = find(f, "Accept"), no = find(f, "No");
+                // the line at the top; the card of friends' sounds; the numbers and what was played lately
+                Control status = f.Controls.OfType<Label>().First(c => c.Top == 20 && c.Height == 22), offer = All(f).OfType<Card>().First(c => c.Title == "Sounds from friends"), yes = find(f, "Accept"), no = find(f, "No");
+                Control stats = All(f).OfType<Stats>().Single(), feed = All(f).OfType<Feed>().Single();
                 string main0 = Places(f), more0 = Places(w); int moved = 0;
                 Action<string> still = what => { if (Places(f) != main0 || Places(w) != more0) { moved++; Ok("nothing moved: " + what, false); } foreach (var t in TooLong(f).Concat(TooLong(w))) Ok("text fits (" + what + "): " + t, false); };
                 still("start");
@@ -423,7 +439,7 @@ namespace PartySoundboard
                 for (int i = 0; i < 9; i++)
                 {
                     var g = new Giver(i == 1 ? new string('W', 24) : "Friend " + i, "memory", i % 3 == 2); friends.Add(g);
-                    using (var a = Shot(f)) { g.Net.Join(new Room(code)); int n = i + 1; Ok("friend " + i + " shows up", PumpUntil(() => f.List.Rows.Length == n + 1, 8000)); using (var b = Shot(f)) Ok("only the list changes " + i, OnlyThere(f, a, b, f.List, status)); }
+                    using (var a = Shot(f)) { g.Net.Join(new Room(code)); int n = i + 1; Ok("friend " + i + " shows up", PumpUntil(() => f.List.Rows.Length == n + 1, 8000)); using (var b = Shot(f)) Ok("only the list changes " + i, OnlyThere(f, a, b, f.List, stats, status)); }
                     still("friend " + i);
                 }
                 PumpUntil(() => f.List.Rows.Count(r => r.Length > 1 && r[1].StartsWith("direct")) == 6, 8000);
@@ -431,7 +447,7 @@ namespace PartySoundboard
                 using (var a = Shot(f))
                 {
                     friends[8].Net.Play(); PumpUntil(() => f.List.Rows.Any(r => r.Length > 2 && r[2] == "1"), 5000); PumpFor(1200);
-                    Ok("stays where it was scrolled to", f.List.TopRow == 3); using (var b = Shot(f)) Ok("a press changes only list and status", OnlyThere(f, a, b, f.List, status));
+                    Ok("stays where it was scrolled to", f.List.TopRow == 3); using (var b = Shot(f)) Ok("a press changes only list, numbers, plays and status", OnlyThere(f, a, b, f.List, stats, feed, status));
                 }
                 still("scrolled"); foreach (var g in friends.Skip(3)) g.Net.Leave(0); Ok("friends leave", PumpUntil(() => f.List.Rows.Length == 4, 5000) && f.List.TopRow == 0); still("left");
 
@@ -440,7 +456,7 @@ namespace PartySoundboard
                 using (var a = Shot(f))
                 {
                     ben.Net.SetMine(new[] { s1, s2 }); Ok("asks: " + f.OfferText, PumpUntil(() => f.OfferText.StartsWith("Friend 0: 2 sounds ("), 8000) && yes.Visible && no.Visible); PumpFor(100);
-                    using (var b = Shot(f)) Ok("the question appears in its own place", OnlyThere(f, a, b, offer, yes, no, status, f.List));
+                    using (var b = Shot(f)) Ok("the question appears in its own place", OnlyThere(f, a, b, offer, status, f.List, stats));
                 }
                 still("asked");
                 Press(f, yes); Ok("a click right away is ignored", f.OfferText.StartsWith("Friend 0: 2 sounds") && f.Network.Waiting == 0);
@@ -452,16 +468,16 @@ namespace PartySoundboard
                 PumpFor(500); byte[] b3 = Tone(777, 800); var s3 = friends[1].Add("mystery", b3); string cur = Sound.Current; friends[1].Net.Play(s3, true);
                 Ok("unknown sound: " + f.StatusText, PumpUntil(() => f.StatusText.EndsWith("played mystery. Accept it to hear it."), 5000) && Sound.Current == cur && PumpUntil(() => f.OfferText.Contains(": mystery ("), 3000)); still("unknown");
                 PumpFor(600); Press(f, no); Ok("No", PumpUntil(() => !yes.Visible, 2000) && f.Sounds.Find(s3.Hash) == null); PumpFor(1200); Ok("doesn't ask again", !yes.Visible);
-                f.OpenSounds(); Press(w, find(w, "Ask again about refused ones")); Ok("unless wanted", PumpUntil(() => f.OfferText.Contains(": mystery ("), 3000)); still("again");
+                f.OpenSounds(); Press(w, find(w, "Ask again")); Ok("unless wanted", PumpUntil(() => f.OfferText.Contains(": mystery ("), 3000)); still("again");
 
                 // own keys
                 w.ShowNextTo(f); string horn = file("my horn", 500), bruh = file("bruh", 600);
-                Func<int, int, Control> cell = (row, col) => All(w).Single(c => c.Top == 62 + 34 * (row + 1) && c.Left == new[] { 16, 184, 356, 394 }[col]);
+                Func<int, int, Control> cell = (row, col) => All(w).Single(c => c.Top == 58 + 34 * (row + 1) && c.Left == new[] { 12, 168, 500, 536 }[col]);
                 using (var a = Shot(w))
                 {
                     Press(w, cell(0, 0)); Ok("waits for a key", w.IsCapturing && cell(0, 0).Text == "Press keys…"); still("waiting");
                     Type(w, 0x11, 0x11); Ok("ctrl alone isn't enough", w.IsCapturing); Type(w, 0x31, 0x11); Ok("ctrl+1: " + w.StatusText, !w.IsCapturing && f.Bindings[0].Key.Name == "Ctrl+1" && cell(0, 0).Text == "Ctrl+1");
-                    using (var b = Shot(w)) Ok("only that row changes", OnlyThere(w, a, b, cell(0, 0), cell(0, 1), cell(0, 2), cell(0, 3), All(w).First(c => c.Top == 442)));
+                    using (var b = Shot(w)) Ok("only that row changes", OnlyThere(w, a, b, cell(0, 0), cell(0, 1), cell(0, 2), cell(0, 3), All(w).First(c => c.Top == 440)));
                 }
                 Ok("sound: " + w.StatusText, w.SetSound(0, horn) && cell(0, 1).Text == "my horn" && cell(0, 2).Enabled); still("set");
                 Press(w, cell(1, 0)); Type(w, 0x31, 0x11); Ok("taken: " + w.StatusText, w.IsCapturing && w.StatusText == "Ctrl+1 is already used for my horn."); Type(w, 0x41); Ok("a plain letter: " + w.StatusText, w.IsCapturing && w.StatusText.StartsWith("Hold Ctrl")); still("why not");
@@ -478,7 +494,8 @@ namespace PartySoundboard
                 {
                     foreach (int i in new[] { 9, 8, 7, 6, 5, 4 }) w.Clear(i); string[] names = { "air horn", "bruh moment", "sad trombone", "victory" }; for (int i = 0; i < 4; i++) w.SetSound(i, file(names[i], 1500 + i)); w.ActiveControl = null;
                     ben.Net.Name = "Ben"; friends[1].Net.Name = "Chris"; friends[2].Net.Leave(0); friends[2].Net.Name = "Dee"; friends[2].Net.Join(new Room(code)); friends[1].Net.SetMine(new[] { friends[1].Add("drum roll", Tone(1234, 2000)) }); PumpUntil(() => f.OfferText.StartsWith("Chris: drum roll"), 12000); PumpFor(7000); Sound.Close(); All(f).OfType<Slider>().Single().Value = 70; PumpFor(50);
-                    MainForm.Snap(f, Path.Combine(pictures, "main.png")); MainForm.Snap(w, Path.Combine(pictures, "sounds.png")); All(f).OfType<Slider>().Single().Value = 0;
+                    f.ShowPage(0); PumpFor(50); MainForm.Snap(f, Path.Combine(pictures, "main.png")); f.ShowPage(1); PumpFor(50); MainForm.Snap(f, Path.Combine(pictures, "sounds.png"));
+                    f.ShowPage(2); PumpFor(50); MainForm.Snap(f, Path.Combine(pictures, "settings.png")); f.ShowPage(1); All(f).OfType<Slider>().Single().Value = 0;
                 }
                 // deleted or replaced by hand
                 w.SetKey(0, new Combo(1, 0x31)); w.SetSound(0, file("mine", 2100)); string mp = f.Bindings[0].Sound.Path; f.Press(new Combo(1, 0x31)); PumpFor(50); string len = Sound.Ask("length"); Sound.Close(mp); File.Delete(mp); File.WriteAllBytes(mp, Tone(700, 3000)); f.Press(new Combo(1, 0x31)); PumpFor(50);
@@ -488,7 +505,7 @@ namespace PartySoundboard
                 Func<int, Control> tab = col => cell(-1, col); const int T = SoundsWindow.TabRow; Action<string> tabRow = text => Ok("Tab row: " + tab(1).Text, tab(0).Text == "Tab" && tab(1).Text == text);
                 tabRow("scoreboard (default)"); Ok("the default can't be reset", tab(2).Enabled && !tab(3).Enabled); Press(w, tab(0)); Ok("Tab's key stays: " + w.StatusText, !w.IsCapturing);
                 Press(w, tab(2)); Ok("▶ plays the default", Sound.Current != null && SoundFormat.Hash(File.ReadAllBytes(Sound.Current)) == Sound.DefaultHash);
-                string own = file("own tab", 2200); using (var a = Shot(w)) { Ok("another sound: " + w.StatusText, w.SetSound(T, own)); using (var b = Shot(w)) Ok("only the Tab row changes", OnlyThere(w, a, b, tab(0), tab(1), tab(2), tab(3), All(w).First(c => c.Top == 442))); }
+                string own = file("own tab", 2200); using (var a = Shot(w)) { Ok("another sound: " + w.StatusText, w.SetSound(T, own)); using (var b = Shot(w)) Ok("only the Tab row changes", OnlyThere(w, a, b, tab(0), tab(1), tab(2), tab(3), All(w).First(c => c.Top == 440))); }
                 tabRow("own tab"); Ok("a copy of it", f.TabKey.Sound.Path.StartsWith(f.Sounds.Folder) && tab(3).Enabled); File.Delete(own); f.Press(Combo.Tab); Ok("Tab plays it: " + f.StatusText, PumpUntil(() => Sound.Current == f.TabKey.Sound.Path && f.StatusText == "You played own tab.", 3000)); still("own tab");
                 Ok("friends are asked", PumpUntil(() => ben.From("Ann").Any(x => x.Title == "own tab"), 8000));
                 PumpFor(450); ben.Net.Play(new SoundRef { Hash = Sound.DefaultHash, Ext = "wav", Size = 543084, Title = "sound" }, true);
@@ -506,7 +523,7 @@ namespace PartySoundboard
                 f.LeaveRoom(); PumpFor(200); still("left the room"); f.JoinRoom(new Room(code)); PumpUntil(() => f.List.Rows.Length == 4, 8000); still("joined again");
                 foreach (var c in All(f).OfType<CheckBox>().ToArray()) { c.Checked = !c.Checked; PumpFor(100); still(c.Text); c.Checked = !c.Checked; PumpFor(100); }
                 foreach (var v in new[] { 0, 7, 100, 0 }) { All(f).OfType<Slider>().Single().Value = v; PumpFor(20); still("volume " + v); }
-                w.Close(); Ok("closing it only hides it", !w.IsDisposed && !w.Visible && f.Visible); w.ShowNextTo(f); still("open again");
+                w.Close(); Ok("closing it goes back to the room", !w.IsDisposed && !w.Visible && f.Visible && f.Page == 0); w.ShowNextTo(f); Ok("and Sounds opens again", w.Visible && f.Page == 1); still("open again");
                 Ok("nothing ever moved", moved == 0);
                 f.Close(); PumpFor(50); Ok("closed", f.IsDisposed);
                 var f2 = new MainForm(new[] { "--local" }); f2.Show(); PumpFor(100); Ok("keys are remembered", string.Join(" ", f2.Bindings.Select(b => b.Key.Save() + (b.Sound == null ? "" : b.Sound.Ref.Hash))) == keys && f2.TabKey.Sound.Ref.Title == "last tab");

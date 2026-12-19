@@ -1,4 +1,5 @@
-// "Sounds": Tab and ten more keys with a sound each. All rows are always there, so nothing scrolls or moves.
+// "Sounds": Tab and ten more keys with a sound each. All rows are always there, so nothing scrolls or moves. It is a page
+// of the main window (a form inside it), beside a card about what files work and one about refused sounds.
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -8,61 +9,6 @@ using System.Windows.Forms;
 
 namespace PartySoundboard
 {
-    /// Colours and controls that all windows share.
-    public static class Look
-    {
-        public static readonly Color Bg = Color.FromArgb(19, 21, 26), Box = Color.FromArgb(31, 35, 43), Edge = Color.FromArgb(55, 61, 72), Fg = Color.FromArgb(232, 235, 240),
-            Dim = Color.FromArgb(138, 147, 160), Acc = Color.FromArgb(53, 208, 186), Ink = Color.FromArgb(5, 20, 17), Bad = Color.FromArgb(255, 120, 110);
-
-        public static Label Text(string t, int x, int y, float size, Color c, bool bold)
-        {
-            return new Label { Text = t, Location = new Point(x, y), AutoSize = true, ForeColor = c, BackColor = Color.Transparent, UseMnemonic = false,
-                Font = new Font(bold ? "Segoe UI Semibold" : "Segoe UI", size) };
-        }
-
-        /// Text that changes: its place and size never do; what doesn't fit ends in "…".
-        public static Label Line(int x, int y, int w, int h, float size, Color c)
-        {
-            var l = Text("", x, y, size, c, false);
-            l.AutoSize = false;
-            l.Size = new Size(w, h);
-            l.AutoEllipsis = true;
-            return l;
-        }
-
-        public static Button Btn(string t, int x, int y, int w, int h, bool strong)
-        {
-            var b = new Button { Text = t, Location = new Point(x, y), Size = new Size(w, h), FlatStyle = FlatStyle.Flat, UseMnemonic = false,
-                BackColor = strong ? Acc : Box, ForeColor = strong ? Ink : Fg, Cursor = Cursors.Hand,
-                Font = new Font(strong ? "Segoe UI Semibold" : "Segoe UI", 9.5f) };
-            b.FlatAppearance.BorderColor = strong ? Acc : Edge;
-            return b;
-        }
-
-        public static void Strong(Button b, bool strong)
-        {
-            b.BackColor = strong ? Acc : Box;
-            b.ForeColor = strong ? Ink : Fg;
-            b.FlatAppearance.BorderColor = strong ? Acc : Edge;
-        }
-
-        /// On a low screen (or one with large text) the window gets a scroll bar instead of going past the edge.
-        public static void Fit(Form f, int room)
-        {
-            if (f.Height <= room) return;
-            int content = f.ClientSize.Height, frame = f.Height - content;
-            f.ClientSize = new Size(f.ClientSize.Width + SystemInformation.VerticalScrollBarWidth, Math.Max(200, room - frame));
-            f.AutoScroll = true;
-            f.AutoScrollMinSize = new Size(0, content);
-        }
-
-        public static Icon AppIcon(Size size)
-        {
-            using (var f = typeof(Look).Assembly.GetManifestResourceStream("PartySoundboard.ico"))
-                return f == null ? SystemIcons.Application : new Icon(f, size);
-        }
-    }
-
     /// One key with a sound.
     public class Binding
     {
@@ -75,19 +21,22 @@ namespace PartySoundboard
     public class SoundsWindow : Form
     {
         public const int Rows = 10, TabRow = Rows; // Tab is at the top, the others follow
-        const int RowTop = 62, RowStep = 34, RowHeight = 30;
+        const int RowTop = 58, RowStep = 34, RowHeight = 30;
 
         readonly Binding[] keys;
         readonly Binding tab;
         readonly Library library;
-        readonly Button[] btnKey = new Button[Rows + 1], btnSound = new Button[Rows + 1], btnPlay = new Button[Rows + 1], btnClear = new Button[Rows + 1];
-        readonly Label lblStatus;
+        readonly RoundButton[] btnKey = new RoundButton[Rows + 1], btnSound = new RoundButton[Rows + 1], btnPlay = new RoundButton[Rows + 1], btnClear = new RoundButton[Rows + 1];
+        readonly Label lblStatus, lblRefused;
         readonly Button btnAgain;
+        readonly Card card;
         int capturing = -1;
 
         public event Action Changed;             // keys or sounds: save and tell friends
         public event Action<Binding> Try;        // play it just here
         public event Action AskAgain;            // forget every "No"
+        public event Action Wanted;              // to be shown: the main window opens this page
+        public event Action Back;                // closed: the main window goes back to the room
 
         const string Hint = "Click a key or a sound to change it, or drop files here.";
 
@@ -99,48 +48,72 @@ namespace PartySoundboard
             this.keys = keys;
             this.library = library;
             Text = "Sounds";
-            ClientSize = new Size(440, 506);
-            FormBorderStyle = FormBorderStyle.FixedSingle;
-            MaximizeBox = MinimizeBox = false;
+            TopLevel = false;
+            FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
-            StartPosition = FormStartPosition.Manual;
+            Size = new Size(844, 472);
             BackColor = Look.Bg;
             ForeColor = Look.Fg;
-            Font = new Font("Segoe UI", 9.5f);
-            Icon = Look.AppIcon(SystemInformation.SmallIconSize);
+            Font = Look.Body(9.75f);
             DoubleBuffered = true;
             KeyPreview = true;
             AllowDrop = true;
 
-            Controls.Add(Look.Text("Friends get each sound after they accept it once.", 16, 12, 9.5f, Look.Dim, false));
-            Controls.Add(Look.Text("Key", 16, 40, 9f, Look.Dim, false));
-            Controls.Add(Look.Text("Sound", 184, 40, 9f, Look.Dim, false));
+            card = new Card(0, 0, 580, 472, "Your keys") { AccessibleName = "Your keys" };
+            card.Controls.Add(Look.Text("Key", 12, 36, 9f, Look.Dim, false));
+            card.Controls.Add(Look.Text("Sound", 176, 36, 9f, Look.Dim, false));
             for (int n = 0; n <= Rows; n++)
             {
                 int i = n, y = RowTop + (i == TabRow ? 0 : i + 1) * RowStep;
-                btnKey[i] = Look.Btn("", 16, y, 160, RowHeight, false);
+                card.Rule(y - 3);
+                btnKey[i] = Look.Btn("", 12, y, 152, RowHeight, false);
+                btnKey[i].Kind = RoundButton.Kinds.Key;
+                btnKey[i].Font = Look.Mono(8.25f, true);
                 btnKey[i].AutoEllipsis = true;
                 btnKey[i].Click += (s, e) => { if (i == TabRow) { StopCapture(Hint, false); Say("Tab always has this row. Other keys go below.", false); } else if (capturing == i) StopCapture(Hint, false); else WaitForKey(i); };
-                btnSound[i] = Look.Btn("", 184, y, 164, RowHeight, false);
+                btnSound[i] = Look.Btn("", 168, y, 326, RowHeight, false);
+                btnSound[i].Kind = RoundButton.Kinds.Cell;
+                btnSound[i].Font = Look.Body(9.75f);
                 btnSound[i].TextAlign = ContentAlignment.MiddleLeft;
                 btnSound[i].AutoEllipsis = true;
                 btnSound[i].Click += (s, e) => Choose(i);
-                btnPlay[i] = Look.Btn("▶", 356, y, 30, RowHeight, false);
+                btnPlay[i] = Look.Btn("▶", 500, y, 32, RowHeight, false);
+                btnPlay[i].Kind = RoundButton.Kinds.Play;
                 btnPlay[i].Click += (s, e) => { StopCapture(Hint, false); if (Try != null) Try(At(i)); };
-                btnClear[i] = Look.Btn("✕", 394, y, 30, RowHeight, false);
+                btnClear[i] = Look.Btn("✕", 536, y, 32, RowHeight, false);
+                btnClear[i].Kind = i == TabRow ? RoundButton.Kinds.Reset : RoundButton.Kinds.Clear;
                 btnClear[i].Click += (s, e) => Clear(i);
-                foreach (var b in new[] { btnKey[i], btnSound[i], btnPlay[i], btnClear[i] }) { b.TabStop = false; Controls.Add(b); }
+                // the keyboard goes through the rows as they are seen: Tab first, then left to right
+                int seen = (i == TabRow ? 0 : i + 1) * 4, col = 0;
+                foreach (var b in new[] { btnKey[i], btnSound[i], btnPlay[i], btnClear[i] }) { b.TabIndex = seen + col++; card.Controls.Add(b); }
             }
-            lblStatus = Look.Line(16, 442, 408, 20, 9.5f, Look.Dim);
-            Controls.Add(lblStatus);
-            var folder = Look.Btn("Open the folder", 16, 468, 200, 28, false);
+            card.Rule(RowTop + (Rows + 1) * RowStep - 3);
+            lblStatus = Look.Line(12, 440, 556, 20, 9.75f, Look.Dim);
+            card.Controls.Add(lblStatus);
+            Controls.Add(card);
+
+            // what works, and the folder the copies go to
+            var works = new Card(590, 0, 254, 206, "What works");
+            works.Controls.Add(Look.Para("mp3, wav, ogg, m4a, flac, wma, and the sound of a video like mp4. Up to about two minutes.", 12, 36, 230, 58, 9.75f, Look.Fg));
+            works.Controls.Add(Look.Para("A copy goes into the sounds folder, so the original can be moved or deleted.", 12, 98, 230, 52, 9f, Look.Dim));
+            var folder = Look.Btn("Open the folder", 12, 162, 230, 32, false);
+            folder.Icon = "folder";
             folder.Click += (s, e) => OpenFolder();
-            folder.TabStop = false;
-            Controls.Add(folder);
-            btnAgain = Look.Btn("Ask again about refused ones", 224, 468, 200, 28, false);
-            btnAgain.Click += (s, e) => { if (AskAgain != null) AskAgain(); Say("Friends' sounds you said No to are offered again.", false); };
-            btnAgain.TabStop = false;
-            Controls.Add(btnAgain);
+            folder.TabIndex = (Rows + 1) * 4;
+            works.Controls.Add(folder);
+            Controls.Add(works);
+
+            // friends' sounds that were refused
+            var refused = new Card(590, 216, 254, 256, "Sounds you said No to");
+            lblRefused = Look.Para("", 12, 36, 230, 80, 9.75f, Look.Fg);
+            refused.Controls.Add(lblRefused);
+            btnAgain = Look.Btn("Ask again", 12, 212, 230, 32, false);
+            btnAgain.AccessibleName = "Ask again about refused ones";
+            btnAgain.Click += (s, e) => { if (AskAgain != null) AskAgain(); Say("Friends' sounds you said No to are offered again.", false); CanAskAgain = false; };
+            btnAgain.TabIndex = (Rows + 1) * 4 + 1;
+            refused.Controls.Add(btnAgain);
+            Controls.Add(refused);
+            CanAskAgain = false;
 
             DragEnter += (s, e) => e.Effect = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
             DragDrop += (s, e) =>
@@ -149,6 +122,7 @@ namespace PartySoundboard
                 if (files != null) Drop(files, RowAt(PointToClient(new Point(e.X, e.Y)).Y));
             };
             Deactivate += (s, e) => StopCapture(Hint, false);
+            Leave += (s, e) => StopCapture(Hint, false);
             Say(Hint, false);
             ShowRows();
         }
@@ -161,7 +135,7 @@ namespace PartySoundboard
 
         void Say(string s, bool bad)
         {
-            lblStatus.ForeColor = bad ? Look.Bad : s == Hint ? Look.Dim : Look.Acc;
+            lblStatus.ForeColor = bad ? Look.Bad : s == Hint ? Look.Dim : Look.AccLight;
             lblStatus.Text = s;
         }
 
@@ -173,17 +147,37 @@ namespace PartySoundboard
             {
                 var k = keys[i];
                 bool now = capturing == i;
-                Set(btnKey[i], now ? "Press keys…" : k.Key.IsNone ? "Set key" : k.Key.Name, now ? Look.Acc : k.Key.IsNone ? Look.Dim : Look.Fg);
-                btnKey[i].FlatAppearance.BorderColor = now ? Look.Acc : Look.Edge;
-                Set(btnSound[i], k.Sound != null ? k.Sound.Ref.Title : k.Missing != "" ? "File is gone: choose again" : "Choose a sound…", k.Sound != null ? Look.Fg : k.Missing != "" ? Look.Bad : Look.Dim);
+                Set(btnKey[i], now ? "Press keys…" : k.Key.IsNone ? "Set key" : k.Key.Name, now ? Look.AccLight : k.Key.IsNone ? Look.Dim : Look.Head);
+                btnKey[i].Lit = now;
+                btnKey[i].Empty = k.Key.IsNone;
+                Set(btnSound[i], k.Sound != null ? k.Sound.Ref.Title : k.Missing != "" ? "File is gone: choose again" : "Choose a sound…", k.Sound != null ? Look.Head : k.Missing != "" ? Look.Bad : Look.Dim);
+                btnSound[i].Note = k.Sound != null ? SoundFormat.SizeText(k.Sound.Ref.Size) : k.Missing != "" ? k.Missing : "";
+                btnSound[i].Empty = k.Sound == null && k.Missing == "";
                 btnPlay[i].Enabled = k.Sound != null;
                 btnClear[i].Enabled = k.Sound != null || !k.Key.IsNone || k.Missing != "";
+                Describe(i, k.Key.IsNone ? "row " + (i + 2) : k.Key.Name);
             }
             bool usual = tab.Sound != null && tab.Sound.Ref.Hash == Sound.DefaultHash, any = tab.Sound != null || tab.Alone != "";
-            Set(btnKey[TabRow], "Tab", Look.Fg);
-            Set(btnSound[TabRow], usual ? "scoreboard (default)" : tab.Sound != null ? tab.Sound.Ref.Title : tab.Alone != "" ? tab.Alone + " (only you)" : "File is gone: choose again", any ? Look.Fg : Look.Bad);
+            Set(btnKey[TabRow], "Tab", Look.Head);
+            btnKey[TabRow].SecondEdge = true;
+            btnKey[TabRow].Note = "always here";
+            Set(btnSound[TabRow], usual ? "scoreboard (default)" : tab.Sound != null ? tab.Sound.Ref.Title : tab.Alone != "" ? tab.Alone + " (only you)" : "File is gone: choose again", any ? Look.Head : Look.Bad);
+            btnSound[TabRow].Note = tab.Sound != null && !usual ? SoundFormat.SizeText(tab.Sound.Ref.Size) : "";
+            int used = 1 + keys.Count(k => !k.Key.IsNone || k.Sound != null || k.Missing != "");
+            card.Aside = used + " of " + (Rows + 1) + " used";
             btnPlay[TabRow].Enabled = any;
             btnClear[TabRow].Enabled = !usual; // back to the default
+            Describe(TabRow, "Tab");
+        }
+
+        /// What a screen reader says for the buttons of a row, which show only a symbol or a name.
+        void Describe(int i, string key)
+        {
+            string play = "Play the sound of " + key + " only for you", clear = i == TabRow ? "Give Tab its default sound back" : "Empty the row of " + key;
+            if (btnPlay[i].AccessibleName != play) btnPlay[i].AccessibleName = play;
+            if (btnClear[i].AccessibleName != clear) btnClear[i].AccessibleName = clear;
+            string sound = "Sound for " + key + ": " + btnSound[i].Text;
+            if (btnSound[i].AccessibleName != sound) btnSound[i].AccessibleName = sound;
         }
 
         void Done()
@@ -200,7 +194,20 @@ namespace PartySoundboard
             Say("Press a key with Ctrl, Shift or Alt. F-keys work alone. Esc stops.", false);
             ShowRows();
             ActiveControl = null;
+            if (!TopLevel && CanFocus) Focus(); // the keys come here, not to a button
         }
+
+        /// The next row without a key waits for one.
+        public void AddKey()
+        {
+            int i = Array.FindIndex(keys, k => k.Key.IsNone && k.Sound == null && k.Missing == "");
+            if (i < 0) i = Array.FindIndex(keys, k => k.Key.IsNone);
+            if (i < 0) { StopCapture(Hint, false); Say("All " + Rows + " rows have a key. Empty one with its bin first.", true); return; }
+            WaitForKey(i);
+        }
+
+        /// Stops waiting for a key, e.g. when another page is opened.
+        public void Stop() { StopCapture(Hint, false); }
 
         void StopCapture(string say, bool bad)
         {
@@ -212,7 +219,15 @@ namespace PartySoundboard
 
         protected override bool ProcessCmdKey(ref Message m, Keys keyData)
         {
+            if (capturing < 0 && keyData == Keys.Escape && TopLevel) { Close(); return true; } // it only hides
             if (capturing < 0) return base.ProcessCmdKey(ref m, keyData);
+            return TakeKey(ref m, keyData);
+        }
+
+        /// While a row waits for a key: takes it, or says why not.
+        public bool TakeKey(ref Message m, Keys keyData)
+        {
+            if (capturing < 0) return false;
             int vk = (int)(keyData & Keys.KeyCode);
             if (vk == 0x1B) { StopCapture(Hint, false); return true; }
             if (Trigger.ModifierOf(vk) != 0) return true; // the other key is still to come
@@ -317,13 +332,22 @@ namespace PartySoundboard
             catch { Say("The folder couldn't be opened.", true); }
         }
 
-        public bool CanAskAgain { set { btnAgain.Enabled = value; } }
+        public bool CanAskAgain
+        {
+            set
+            {
+                btnAgain.Enabled = value;
+                lblRefused.Text = value ? "Friends' sounds you said No to stay away until you ask again." : "None. When you say No to a friend's sound, it stays away until you ask again here.";
+                lblRefused.ForeColor = value ? Look.Fg : Look.Dim;
+            }
+        }
         public string StatusText { get { return lblStatus.Text; } }
         public bool IsCapturing { get { return capturing >= 0; } }
 
         /// Beside the main window, wherever there is room for all of it.
         public void ShowNextTo(Form main)
         {
+            if (!TopLevel) { if (Wanted != null) Wanted(); return; }
             if (!Visible)
             {
                 var area = Screen.FromControl(main).WorkingArea;
@@ -337,10 +361,17 @@ namespace PartySoundboard
             Activate();
         }
 
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            if (TopLevel) Look.Frame(this);
+        }
+
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             StopCapture(Hint, false);
-            if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); if (Owner != null) Owner.Activate(); }
+            if (!TopLevel && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; if (Back != null) Back(); }
+            else if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); if (Owner != null) Owner.Activate(); }
             base.OnFormClosing(e);
         }
     }
