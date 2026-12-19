@@ -299,6 +299,44 @@ namespace PartySoundboard
             Directory.Delete(dir, true);
         }
 
+        [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+        [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+        [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr o);
+        [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr o);
+        [DllImport("gdi32.dll", CharSet = CharSet.Unicode)] static extern int GetTextFaceW(IntPtr dc, int n, StringBuilder name);
+        [DllImport("gdi32.dll", CharSet = CharSet.Unicode)] static extern uint GetGlyphIndicesW(IntPtr dc, string s, int n, [Out] ushort[] glyphs, uint flags);
+
+        /// The font that comes with the program is the one that is drawn, smooth and without coloured edges.
+        static void FontChecks()
+        {
+            string letters = new string(Enumerable.Range(32, 0xD800 - 32).Select(i => (char)i).Where(Look.Has).ToArray());
+            foreach (var f in new[] { Look.Body(9.75f), Look.Bold(9.75f) })
+            {
+                string name = f.Name; Ok("font: " + name, name == "Inter" || name == "Inter SemiBold");
+                IntPtr dc = CreateCompatibleDC(IntPtr.Zero), h = f.ToHfont(), old = SelectObject(dc, h);
+                var face = new StringBuilder(64); GetTextFaceW(dc, 64, face); Ok("Windows draws with it: " + face, face.ToString() == name);
+                var glyphs = new ushort[letters.Length]; GetGlyphIndicesW(dc, letters, letters.Length, glyphs, 1);
+                string none = string.Join(" ", letters.Where((c, i) => glyphs[i] == 0xFFFF).Select(c => ((int)c).ToString("X4"))); Ok(name + " has all " + letters.Length + " letters it should; not: " + none, letters.Length > 1000 && none == "");
+                SelectObject(dc, old); DeleteObject(h); DeleteDC(dc);
+
+                using (var pic = new Bitmap(300, 30))
+                using (var g = Graphics.FromImage(pic))
+                {
+                    g.Clear(Color.Black); Look.Draw(g, "Everyone hears it, 123", f, new Rectangle(0, 0, 300, 30), Color.White, Look.OneLine);
+                    int between = 0, full = 0, coloured = 0;
+                    for (int y = 0; y < 30; y++) for (int x = 0; x < 300; x++)
+                    {
+                        Color c = pic.GetPixel(x, y);
+                        if (c.R != c.G || c.G != c.B) coloured++; else if (c.R == 255) full++; else if (c.R > 0) between++;
+                    }
+                    Ok(name + " is smooth: " + between + " grey, " + full + " white, " + coloured + " coloured", between > 100 && full + between > 300 && coloured == 0);
+                }
+                Ok("Zoë stays in " + name, Look.For("Zoë, Łukasz, Иван", f) == f);
+                var other = Look.For("حمزة", f); Ok("other letters: " + other.Name, other.Name.StartsWith("Segoe UI") && other.Size == f.Size && Look.For("日本", f) == other && Look.For("Zoë", other) == f);
+                using (var l = new Words { Font = f, Text = "Ann" }) { l.Text = "حمزة"; bool there = l.Font == other; l.Text = "Ben"; Ok("a label changes its font and back", there && l.Font == f); }
+            }
+        }
+
         /// What a review of v2.0 found.
         static void ReviewChecks()
         {
@@ -397,7 +435,7 @@ namespace PartySoundboard
 
         static void Fits(string text)
         {
-            using (var small = new Font("Segoe UI", 9.75f)) { int w = TextRenderer.MeasureText(text, small, Size.Empty, TextFormatFlags.NoPrefix).Width; Ok("fits (" + w + "): " + text, w <= 440); }
+            using (var small = Look.Body(9.75f)) { int w = TextRenderer.MeasureText(text, small, Size.Empty, TextFormatFlags.NoPrefix).Width; Ok("fits (" + w + "): " + text, w <= 440); }
         }
 
         static IEnumerable<string> TooLong(Form f)

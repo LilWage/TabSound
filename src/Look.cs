@@ -5,6 +5,9 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -105,13 +108,110 @@ namespace PartySoundboard
 
         // ---- text
 
-        public static Font Body(float size) { return new Font("Segoe UI", size); }
-        public static Font Bold(float size) { return new Font("Segoe UI Semibold", size); }
+        // Inter comes inside the program, so the window looks the same on every PC. Only what Letters names is in it; names
+        // and sounds in other scripts use Segoe UI, which Windows completes from its other fonts.
+        static readonly PrivateFontCollection ours = new PrivateFontCollection();
+        static readonly FontFamily inter = Load("Inter-Regular.ttf", "Inter"), semi = Load("Inter-SemiBold.ttf", "Inter SemiBold");
+        static readonly Dictionary<Font, Font> instead = new Dictionary<Font, Font>(), usual = new Dictionary<Font, Font>();
+
+        /// From, to, from, to...: Latin, Greek, Cyrillic, Vietnamese, punctuation, currencies and arrows.
+        const string Letters = "\u0020\u007E\u00A0\u00AC\u00AE\u0148\u014A\u01C3\u01C5\u0250\u0386\u038A\u038E\u03A1\u03A3\u03CE\u0400\u0479\u0480\u049D\u04A0\u04FF"
+            + "\u1E00\u1E9B\u1EA0\u1EFF\u2010\u2027\u202F\u203A\u20A0\u20AF\u2190\u2199";
+
+        [DllImport("gdi32.dll")]
+        static extern IntPtr AddFontMemResourceEx(IntPtr font, uint size, IntPtr reserved, out uint count);
+
+        /// Null if it can't be used; then Segoe UI takes its place.
+        static FontFamily Load(string file, string name)
+        {
+            try
+            {
+                var m = new MemoryStream();
+                using (var s = typeof(Look).Assembly.GetManifestResourceStream(file)) s.CopyTo(m);
+                byte[] b = m.ToArray();
+                IntPtr p = Marshal.AllocCoTaskMem(b.Length); // stays: Windows reads it as long as the program runs
+                Marshal.Copy(b, 0, p, b.Length);
+                uint count;
+                if (AddFontMemResourceEx(p, (uint)b.Length, IntPtr.Zero, out count) == IntPtr.Zero) return null; // for Windows, which draws the text
+                ours.AddMemoryFont(p, b.Length); // for the Font objects
+                return ours.Families.FirstOrDefault(f => f.Name == name);
+            }
+            catch (Exception) { return null; }
+        }
+
+        public static Font Body(float size) { return inter != null ? new Font(inter, size) : new Font("Segoe UI", size); }
+        public static Font Bold(float size) { return semi != null ? new Font(semi, size) : new Font("Segoe UI Semibold", size); }
         public static Font Mono(float size, bool bold) { return new Font("Consolas", size, bold ? FontStyle.Bold : FontStyle.Regular); }
+
+        /// Whether Inter has this letter.
+        public static bool Has(char c)
+        {
+            if (c < ' ') return true; // a new line
+            for (int i = 0; i < Letters.Length; i += 2) if (c >= Letters[i] && c <= Letters[i + 1]) return true;
+            return false;
+        }
+
+        /// The font for a text: f, or Segoe UI in its place while the text has letters that Inter doesn't.
+        public static Font For(string t, Font f)
+        {
+            Font other;
+            if ((t ?? "").All(Has)) return usual.TryGetValue(f, out other) ? other : f;
+            if (instead.TryGetValue(f, out other)) return other;
+            if (f.Name != "Inter" && f.Name != "Inter SemiBold") return f;
+            other = new Font(f.Name == "Inter" ? "Segoe UI" : "Segoe UI Semibold", f.Size);
+            instead[f] = other;
+            usual[other] = f;
+            return other;
+        }
+
+        /// Every text the app draws itself goes through here, with edges smoothed in shades of grey. Windows' usual
+        /// smoothing (ClearType) colours the edges for the stripes of an LCD, which shows as fringes on OLED screens.
+        public static void Draw(Graphics g, string t, Font f, Rectangle r, Color c, TextFormatFlags flags)
+        {
+            g.TextRenderingHint = TextRenderingHint.AntiAlias; // TextRenderer goes by it too
+            TextRenderer.DrawText(g, t, For(t, f), r, c, flags);
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        class LogFont
+        {
+            public int Height, Width, Escapement, Orientation, Weight;
+            public byte Italic, Underline, StrikeOut, CharSet, OutPrecision, ClipPrecision, Quality, PitchAndFamily;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+            public string FaceName;
+        }
+
+        [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
+        static extern IntPtr CreateFontIndirectW([In] LogFont f);
+        [DllImport("gdi32.dll")]
+        static extern bool DeleteObject(IntPtr o);
+        [DllImport("user32.dll")]
+        static extern IntPtr SendMessageW(IntPtr h, int msg, IntPtr w, IntPtr l);
+
+        /// Windows draws what is typed into a text box: this gives it the same smoothing.
+        public static void Smooth(TextBox b)
+        {
+            IntPtr mine = IntPtr.Zero;
+            EventHandler give = (s, e) =>
+            {
+                if (!b.IsHandleCreated) return;
+                var l = new LogFont();
+                b.Font.ToLogFont(l);
+                l.Quality = 4; // ANTIALIASED_QUALITY
+                IntPtr f = CreateFontIndirectW(l), old = mine;
+                if (f == IntPtr.Zero) return;
+                SendMessageW(b.Handle, 0x30, f, (IntPtr)1); // WM_SETFONT
+                mine = f;
+                if (old != IntPtr.Zero) DeleteObject(old);
+            };
+            b.HandleCreated += give;
+            b.FontChanged += give;
+            b.Disposed += (s, e) => { if (mine != IntPtr.Zero) DeleteObject(mine); mine = IntPtr.Zero; };
+        }
 
         public static Label Text(string t, int x, int y, float size, Color c, bool bold)
         {
-            return new Label { Text = t, Location = new Point(x, y), AutoSize = true, ForeColor = c, BackColor = Color.Transparent, UseMnemonic = false,
+            return new Words { Text = t, Location = new Point(x, y), AutoSize = true, ForeColor = c, BackColor = Color.Transparent, UseMnemonic = false,
                 Font = bold ? Bold(size) : Body(size) };
         }
 
@@ -200,7 +300,7 @@ namespace PartySoundboard
 
         public const TextFormatFlags OneLine = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
 
-        public static int Width(Graphics g, string t, Font f) { return TextRenderer.MeasureText(g, t, f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width; }
+        public static int Width(Graphics g, string t, Font f) { return TextRenderer.MeasureText(g, t, For(t, f), Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width; }
 
         // the round pictures with a friend's first letter: a dark colour and a light one, the same for the same name everywhere
         static readonly int[][] Faces = { new[] { 0x13304D, 0x8CC4FF }, new[] { 0x3D1A33, 0xFF9ED6 }, new[] { 0x173A2A, 0x86E0B0 },
@@ -220,7 +320,7 @@ namespace PartySoundboard
             }
             using (var b = new SolidBrush(bg)) g.FillEllipse(b, r);
             string letter = name.Length > 0 ? char.ToUpper(name[0]).ToString() : "?";
-            TextRenderer.DrawText(g, letter, f, Rectangle.Round(r), fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+            Look.Draw(g, letter, f, Rectangle.Round(r), fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
         }
 
         /// A small picture, drawn with lines on a grid of 24 by 24 and then made as large as size.
@@ -317,6 +417,21 @@ namespace PartySoundboard
         }
 
         static int Colorref(Color c) { return c.R | c.G << 8 | c.B << 16; }
+    }
+
+    /// A label that is smoothed like everything else, in a font that has its letters.
+    public class Words : Label
+    {
+        void Suit() { var f = Look.For(Text, Font); if (f != Font) Font = f; }
+
+        protected override void OnTextChanged(EventArgs e) { Suit(); base.OnTextChanged(e); }
+        protected override void OnFontChanged(EventArgs e) { base.OnFontChanged(e); Suit(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.TextRenderingHint = TextRenderingHint.AntiAlias;
+            base.OnPaint(e);
+        }
     }
 
     /// A button in the app's own look: round corners, and a look for hover, pressed, disabled and keyboard focus.
@@ -430,16 +545,16 @@ namespace PartySoundboard
             // a symbol and the text, in the middle, or at the left for a cell
             bool left = TextAlign == ContentAlignment.MiddleLeft || kind == Kinds.Cell;
             int pad = left ? 10 : 8, iconW = icon != null ? 14 + 7 : 0;
-            int textW = TextRenderer.MeasureText(g, Text, Font, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width;
+            int textW = Look.Width(g, Text, Font);
             int noteW = note != "" ? Look.Width(g, note, small) + 8 : 0;
             int room = Width - 2 * pad - iconW;
             int x = left ? pad : Math.Max(pad, (Width - iconW - Math.Min(room, textW)) / 2);
             if (icon != null) { Look.Icon(g, icon, text, x, (Height - 14) / 2f, 14); x += iconW; }
             int w = Math.Min(textW, room);
             clipped = textW > room;
-            TextRenderer.DrawText(g, Text, Font, new Rectangle(x, 0, w + 1, Height), text, Look.OneLine | (AutoEllipsis ? 0 : TextFormatFlags.EndEllipsis));
+            Look.Draw(g, Text, Font, new Rectangle(x, 0, w + 1, Height), text, Look.OneLine | (AutoEllipsis ? 0 : TextFormatFlags.EndEllipsis));
             if (noteW > 0 && x + w + 8 < Width - pad)
-                TextRenderer.DrawText(g, note, small, new Rectangle(x + w + 8, 0, Width - pad - (x + w + 8), Height), on ? Look.Dim : Look.Faint, Look.OneLine);
+                Look.Draw(g, note, small, new Rectangle(x + w + 8, 0, Width - pad - (x + w + 8), Height), on ? Look.Dim : Look.Faint, Look.OneLine);
 
             if (Focused && ShowFocusCues) Look.Focus(g, strong ? Look.Head : Look.Acc, new RectangleF(1.5f, 1.5f, Width - 3, Height - 3), Look.Radius - 1);
         }
@@ -448,7 +563,7 @@ namespace PartySoundboard
         void PaintKey(Graphics g)
         {
             bool on = Enabled;
-            int textW = TextRenderer.MeasureText(g, Text, Font, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width;
+            int textW = Look.Width(g, Text, Font);
             float w = Math.Min(Width - 1, Math.Max(40, textW + 14)), h = Math.Min(Height - 2, 26), y = (Height - h) / 2f;
             var chip = new RectangleF(0.5f, y + 0.5f, w - 1, h - 1);
             Color text = !on ? Look.Faint : ForeColor;
@@ -470,10 +585,10 @@ namespace PartySoundboard
                 Color edge = lit ? Look.Acc : secEdge ? Look.Sec : over ? Look.Off : Look.Hover;
                 Look.Outline(g, edge, lit ? 1.5f : 1, chip, 6, false);
             }
-            TextRenderer.DrawText(g, Text, Font, new Rectangle(0, (int)y + (down ? 1 : 0), (int)w, (int)h - 1), text,
+            Look.Draw(g, Text, Font, new Rectangle(0, (int)y + (down ? 1 : 0), (int)w, (int)h - 1), text,
                 TextFormatFlags.HorizontalCenter | Look.OneLine);
             clipped = textW + 14 > Width;
-            if (note != "") TextRenderer.DrawText(g, note, small, new Rectangle((int)w + 10, 0, Width - (int)w - 10, Height), Look.Dim, Look.OneLine);
+            if (note != "") Look.Draw(g, note, small, new Rectangle((int)w + 10, 0, Width - (int)w - 10, Height), Look.Dim, Look.OneLine);
             if (Focused && ShowFocusCues) Look.Focus(g, Look.Acc, RectangleF.Inflate(chip, 2.5f, 2.5f), 8);
         }
 
@@ -540,9 +655,9 @@ namespace PartySoundboard
             if (Focused && ShowFocusCues) Look.Focus(g, Look.Acc, RectangleF.Inflate(track, 3, 3), TrackH / 2f + 3);
             int textW = Width - TrackW - 36;
             Color c = Enabled ? ForeColor : Look.Faint;
-            if (note == "") { TextRenderer.DrawText(g, Text, Font, new Rectangle(12, 0, textW, Height), c, Look.OneLine); return; }
-            TextRenderer.DrawText(g, Text, Font, new Rectangle(12, 9, textW, 20), c, Look.OneLine);
-            TextRenderer.DrawText(g, note, small, new Rectangle(12, 29, textW, 18), Look.Dim, Look.OneLine);
+            if (note == "") { Look.Draw(g, Text, Font, new Rectangle(12, 0, textW, Height), c, Look.OneLine); return; }
+            Look.Draw(g, Text, Font, new Rectangle(12, 9, textW, 20), c, Look.OneLine);
+            Look.Draw(g, note, small, new Rectangle(12, 29, textW, 18), Look.Dim, Look.OneLine);
         }
     }
 
@@ -561,6 +676,7 @@ namespace PartySoundboard
             Size = new Size(w, h);
             Cursor = Cursors.IBeam;
             Box = new TextBox { BorderStyle = BorderStyle.None, BackColor = Look.Bg, ForeColor = Look.Head, Font = Look.Body(10.5f) };
+            Look.Smooth(Box);
             Box.Location = new Point(12, (h - Box.Height) / 2);
             Box.Width = w - 24;
             Box.GotFocus += (s, e) => Invalidate();
@@ -628,8 +744,8 @@ namespace PartySoundboard
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
-            if (title != "") TextRenderer.DrawText(g, title, h2, new Rectangle(TitleX, 8, Width - TitleX - 12, 22), Look.Head, Look.OneLine);
-            if (aside != "") TextRenderer.DrawText(g, aside, small, new Rectangle(Width / 2, 9, Width / 2 - 12, 20), Look.Dim, Look.OneLine | TextFormatFlags.Right);
+            if (title != "") Look.Draw(g, title, h2, new Rectangle(TitleX, 8, Width - TitleX - 12, 22), Look.Head, Look.OneLine);
+            if (aside != "") Look.Draw(g, aside, small, new Rectangle(Width / 2, 9, Width / 2 - 12, 20), Look.Dim, Look.OneLine | TextFormatFlags.Right);
             base.OnPaint(e); // what the window draws on it itself
         }
     }
@@ -657,7 +773,7 @@ namespace PartySoundboard
                 g.FillRectangle(b, 0, y, (Width - tw) / 2, 1);
                 g.FillRectangle(b, (Width + tw) / 2, y, Width - (Width + tw) / 2, 1);
             }
-            if (tw > 0) TextRenderer.DrawText(g, Text, Font, new Rectangle(0, 0, Width, Height), Look.Dim, Look.OneLine | TextFormatFlags.HorizontalCenter);
+            if (tw > 0) Look.Draw(g, Text, Font, new Rectangle(0, 0, Width, Height), Look.Dim, Look.OneLine | TextFormatFlags.HorizontalCenter);
         }
     }
 
@@ -817,7 +933,7 @@ namespace PartySoundboard
             Color c = on || over ? Look.Head : Look.Soft;
             float s = down ? 17 : 18;
             Look.Icon(g, icon, c, (Width - s) / 2f, 6 + (18 - s) / 2f, s);
-            TextRenderer.DrawText(g, Text, font, new Rectangle(0, 26, Width, 18), c, Look.OneLine | TextFormatFlags.HorizontalCenter);
+            Look.Draw(g, Text, font, new Rectangle(0, 26, Width, 18), c, Look.OneLine | TextFormatFlags.HorizontalCenter);
             if (badge)
             {
                 using (var ring = new SolidBrush(on ? Look.AccSoft : over ? Look.RailHover : Look.Bg)) g.FillEllipse(ring, Width / 2f + 4, 2, 12, 12);
@@ -859,7 +975,7 @@ namespace PartySoundboard
             var track = new RectangleF((Width - 36) / 2f, 6, 36, 20);
             Toggle.Switch(g, track, Checked, over);
             if (Focused && ShowFocusCues) Look.Focus(g, Look.Acc, RectangleF.Inflate(track, 3, 3), 13);
-            TextRenderer.DrawText(g, Checked ? "Live" : "Off", font, new Rectangle(0, 28, Width, 18), over ? Look.Head : Look.Soft, Look.OneLine | TextFormatFlags.HorizontalCenter);
+            Look.Draw(g, Checked ? "Live" : "Off", font, new Rectangle(0, 28, Width, 18), over ? Look.Head : Look.Soft, Look.OneLine | TextFormatFlags.HorizontalCenter);
         }
     }
 }

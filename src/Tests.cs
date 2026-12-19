@@ -274,7 +274,7 @@ namespace PartySoundboard
             if (args.Length == 4 && args[0] == "update") return UpdateTests(args[1], args[2], args[3]);
             if (args.Length == 3 && args[0] == "ui") return UiTests(args[1], args[2] == "-" ? null : args[2]);
             if (args.Length == 3 && args[0] == "rename") return RenameTests(args[1], args[2]);
-            KeyChecks(); FileChecks(); ConvertChecks(); if (!args.Contains("nosound")) OneAtATime(); ShareChecks(); ReviewChecks();
+            KeyChecks(); FileChecks(); ConvertChecks(); FontChecks(); if (!args.Contains("nosound")) OneAtATime(); ShareChecks(); ReviewChecks();
             if (args.Contains("new")) { Console.WriteLine(good + " ok, " + bad + " failed"); return bad; }
             // room codes and sealing
             Ok("code tidy", Room.Normalize(" k7q2 m9xd-4ptw ") == "K7Q2-M9XD-4PTW");
@@ -466,7 +466,7 @@ namespace PartySoundboard
             foreach (var q in new[] { me, pal, third, lou }) q.Net.Dispose(); relay.Stop();
             // what the window says fits into it
             // the line at the top is narrowest on the Room page in a room: 470 pixels, with room to spare
-            using (var small = new System.Drawing.Font("Segoe UI", 9.75f)) foreach (var t in new[] { "Today's relay messages are used up. Back at 18:26.", "Too fast for the relay. It is back in a few seconds.", "Only direct friends heard it. The relay is back at 18:26.", "No update: you have the latest version, v10.10.10.", "Connecting to your friends directly again.", "Hidden. Your presses go through the relay now.", "Couldn't ask GitHub for updates. Try again later.",
+            using (var small = Look.Body(9.75f)) foreach (var t in new[] { "Today's relay messages are used up. Back at 18:26.", "Too fast for the relay. It is back in a few seconds.", "Only direct friends heard it. The relay is back at 18:26.", "No update: you have the latest version, v10.10.10.", "Connecting to your friends directly again.", "Hidden. Your presses go through the relay now.", "Couldn't ask GitHub for updates. Try again later.",
                 "Couldn't find this PC's address. The relay still works.", "The relay isn't answering. Trying again.", "The relay can't be reached. Trying again.", "The relay takes no more files for now. Try again later.", "The Tab sound is gone. Choose it again in Sounds.", "Your settings couldn't be read. Restart the app.", "Settings couldn't be saved: the file is in use.", "Only you heard that: nobody else is here." })
                 Ok("fits: " + t, System.Windows.Forms.TextRenderer.MeasureText(t, small).Width <= 440);
 

@@ -12,7 +12,7 @@ namespace PartySoundboard
     /// Three numbers side by side, each with what it counts and a quieter line under that.
     public class Stats : Control
     {
-        static readonly Font big = new Font("Segoe UI", 16.5f, FontStyle.Bold), body = Look.Body(9.75f);
+        static readonly Font big = Look.Bold(16.5f), body = Look.Body(9.75f);
         readonly string[] numbers = { "", "", "" }, labels = { "", "", "" };
         readonly string[][] details = { new string[0], new string[0], new string[0] };
         readonly Color[][] colours = { new Color[0], new Color[0], new Color[0] };
@@ -51,14 +51,14 @@ namespace PartySoundboard
             for (int i = 0; i < 3; i++)
             {
                 int x = i * col + 16, nw = Look.Width(g, numbers[i], big);
-                TextRenderer.DrawText(g, numbers[i], big, new Rectangle(x, 0, nw + 2, Height - 2), Look.Head, Look.OneLine);
+                Look.Draw(g, numbers[i], big, new Rectangle(x, 0, nw + 2, Height - 2), Look.Head, Look.OneLine);
                 int tx = x + nw + 10, room = (i + 1) * col - 12 - tx;
-                TextRenderer.DrawText(g, labels[i], body, new Rectangle(tx, Height / 2 - 20, room, 20), Look.Fg, Look.OneLine);
+                Look.Draw(g, labels[i], body, new Rectangle(tx, Height / 2 - 20, room, 20), Look.Fg, Look.OneLine);
                 int dx = tx;
                 for (int k = 0; k < details[i].Length && dx < tx + room; k++)
                 {
                     int w = Look.Width(g, details[i][k], body);
-                    TextRenderer.DrawText(g, details[i][k], body, new Rectangle(dx, Height / 2, Math.Min(w + 1, tx + room - dx), 20), colours[i][k], Look.OneLine);
+                    Look.Draw(g, details[i][k], body, new Rectangle(dx, Height / 2, Math.Min(w + 1, tx + room - dx), 20), colours[i][k], Look.OneLine);
                     dx += w + 4;
                 }
             }
@@ -112,7 +112,7 @@ namespace PartySoundboard
             g.SmoothingMode = SmoothingMode.AntiAlias;
             if (plays.Count == 0)
             {
-                TextRenderer.DrawText(g, "Nothing played yet. Press Tab and it shows up here, for everyone in the room.", body, new Rectangle(4, 0, Width - 8, Row), Look.Dim, Look.OneLine);
+                Look.Draw(g, "Nothing played yet. Press Tab and it shows up here, for everyone in the room.", body, new Rectangle(4, 0, Width - 8, Row), Look.Dim, Look.OneLine);
                 return;
             }
             using (var line = new SolidBrush(Look.Edge))
@@ -128,7 +128,7 @@ namespace PartySoundboard
                     {
                         if (x >= right) break;
                         int w = Look.Width(g, part.Item1, part.Item2);
-                        TextRenderer.DrawText(g, part.Item1, part.Item2, new Rectangle(x, y + 1, Math.Min(w + 1, right - x), Row), part.Item3, Look.OneLine);
+                        Look.Draw(g, part.Item1, part.Item2, new Rectangle(x, y + 1, Math.Min(w + 1, right - x), Row), part.Item3, Look.OneLine);
                         x += w + 4; // a space, the same with every font
                     }
                     if (keyW > 0)
@@ -136,9 +136,9 @@ namespace PartySoundboard
                         var chip = new RectangleF(right + 10.5f, y + 7.5f, keyW - 1, Row - 14);
                         Look.Fill(g, Look.Bg, chip, 6);
                         Look.Outline(g, Look.Hover, 1, chip, 6, false);
-                        TextRenderer.DrawText(g, p.Key, key, Rectangle.Round(chip), Look.Head, Look.OneLine | TextFormatFlags.HorizontalCenter);
+                        Look.Draw(g, p.Key, key, Rectangle.Round(chip), Look.Head, Look.OneLine | TextFormatFlags.HorizontalCenter);
                     }
-                    TextRenderer.DrawText(g, Ago(p.When), small, new Rectangle(Width - whenW - 6, y + 1, whenW, Row), Look.Dim, Look.OneLine | TextFormatFlags.Right);
+                    Look.Draw(g, Ago(p.When), small, new Rectangle(Width - whenW - 6, y + 1, whenW, Row), Look.Dim, Look.OneLine | TextFormatFlags.Right);
                 }
         }
 
@@ -217,7 +217,7 @@ namespace PartySoundboard
             Look.Fill(g, Look.Bg, side, 12);
             var top = new RectangleF(cx - 50, cy - 32, 100, 58);
             Look.Fill(g, Color.FromArgb(30, 31, 34), top, 9);
-            TextRenderer.DrawText(g, "Tab", cap, Rectangle.Round(top), Look.Head, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            Look.Draw(g, "Tab", cap, Rectangle.Round(top), Look.Head, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
             // friends around it
             var at = new[] { Tuple.Create("Ben", -150.0), Tuple.Create("Chris", -35.0), Tuple.Create("Ann", 145.0), Tuple.Create("Dee", 40.0) };
             foreach (var f in at)

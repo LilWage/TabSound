@@ -323,10 +323,10 @@ namespace PartySoundboard
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             var f = Look.OneLine;
             int end = Width - (MaxTop > 0 ? 14 : 4), c1 = (int)(Width * .40), c2 = (int)(Width * .64), c3 = (int)(Width * .78);
-            TextRenderer.DrawText(g, "Name", small, new Rectangle(4, 0, c1 - 4, HeadRow), Look.Dim, f);
-            TextRenderer.DrawText(g, "Connection", small, new Rectangle(c1, 0, c2 - c1, HeadRow), Look.Dim, f);
-            TextRenderer.DrawText(g, "Delay", small, new Rectangle(c2, 0, c3 - c2 - 8, HeadRow), Look.Dim, f | TextFormatFlags.Right);
-            TextRenderer.DrawText(g, "Presses", small, new Rectangle(c3, 0, end - c3, HeadRow), Look.Dim, f | TextFormatFlags.Right);
+            Look.Draw(g, "Name", small, new Rectangle(4, 0, c1 - 4, HeadRow), Look.Dim, f);
+            Look.Draw(g, "Connection", small, new Rectangle(c1, 0, c2 - c1, HeadRow), Look.Dim, f);
+            Look.Draw(g, "Delay", small, new Rectangle(c2, 0, c3 - c2 - 8, HeadRow), Look.Dim, f | TextFormatFlags.Right);
+            Look.Draw(g, "Presses", small, new Rectangle(c3, 0, end - c3, HeadRow), Look.Dim, f | TextFormatFlags.Right);
             int most = 1;
             foreach (var t in rows) { int n; if (t.Length >= 3 && int.TryParse(t[2], out n)) most = Math.Max(most, n); }
             using (var line = new SolidBrush(Look.Edge))
@@ -335,26 +335,26 @@ namespace PartySoundboard
                     string[] t = rows[top + i];
                     int y = HeadRow + i * Row;
                     g.FillRectangle(line, 0, y, end, 1);
-                    if (t.Length < 3) { TextRenderer.DrawText(g, t[0], Font, new Rectangle(4, y, end - 4, Row), Look.Dim, f); continue; }
+                    if (t.Length < 3) { Look.Draw(g, t[0], Font, new Rectangle(4, y, end - 4, Row), Look.Dim, f); continue; }
                     string name = t[0].Substring(1), kind, delay;
                     bool me = t[1] == "you", direct = t[0][0] == '●';
                     Split(t[1], out kind, out delay);
                     Look.Face(g, name, me, new RectangleF(4, y + (Row - 22) / 2f, 22, 22), letter);
                     int nw = Math.Min(Look.Width(g, name, Font), c1 - 40 - (me ? 40 : 0));
-                    TextRenderer.DrawText(g, name, Font, new Rectangle(34, y, nw + 1, Row), Look.Fg, f);
-                    if (me) TextRenderer.DrawText(g, "(you)", small, new Rectangle(34 + nw + 6, y, 40, Row), Look.Dim, f);
+                    Look.Draw(g, name, Font, new Rectangle(34, y, nw + 1, Row), Look.Fg, f);
+                    if (me) Look.Draw(g, "(you)", small, new Rectangle(34 + nw + 6, y, 40, Row), Look.Dim, f);
                     // a filled dot when connected directly, a ring through the relay
                     Color c = me ? Look.Dim : direct ? Look.GoodText : Look.Warn;
                     float dy = y + Row / 2f - 4;
                     if (!me && direct) using (var dot = new SolidBrush(Look.Good)) g.FillEllipse(dot, c1, dy, 8, 8);
                     else if (!me) using (var ring = new Pen(Look.Warn, 2)) g.DrawEllipse(ring, c1 + 1, dy + 1, 6, 6);
-                    TextRenderer.DrawText(g, kind, Font, new Rectangle(c1 + (me ? 0 : 14), y, c2 - c1 - 14, Row), c, f);
-                    TextRenderer.DrawText(g, delay, mono, new Rectangle(c2, y, c3 - c2 - 8, Row), delay == "–" ? Look.Dim : Look.Fg, f | TextFormatFlags.Right);
+                    Look.Draw(g, kind, Font, new Rectangle(c1 + (me ? 0 : 14), y, c2 - c1 - 14, Row), c, f);
+                    Look.Draw(g, delay, mono, new Rectangle(c2, y, c3 - c2 - 8, Row), delay == "–" ? Look.Dim : Look.Fg, f | TextFormatFlags.Right);
                     int n;
                     int.TryParse(t[2], out n);
                     float bar = n <= 0 ? 0 : Math.Max(4, 56f * n / most);
                     if (bar > 0) Look.Fill(g, me ? Look.Acc : Look.Hover, new RectangleF(end - 34 - bar, y + Row / 2f - 2, bar, 4), 2);
-                    TextRenderer.DrawText(g, t[2], mono, new Rectangle(end - 30, y, 30, Row), Look.Fg, f | TextFormatFlags.Right);
+                    Look.Draw(g, t[2], mono, new Rectangle(end - 30, y, 30, Row), Look.Fg, f | TextFormatFlags.Right);
                 }
             if (MaxTop == 0) return;
             int area = Height - HeadRow - 6, h = Math.Max(16, area * Visible1 / rows.Length);
@@ -680,7 +680,7 @@ namespace PartySoundboard
                 var key = new RectangleF(cardTab.Width - 12 - 40 + .5f, 9.5f, 39, 22);
                 Look.Fill(g, Look.Bg, key, 6);
                 Look.Outline(g, Look.Sec, 1, key, 6, false);
-                TextRenderer.DrawText(g, "Tab", Look.Mono(8.5f, true), Rectangle.Round(key), Look.Head, Look.OneLine | TextFormatFlags.HorizontalCenter);
+                Look.Draw(g, "Tab", Look.Mono(8.5f, true), Rectangle.Round(key), Look.Head, Look.OneLine | TextFormatFlags.HorizontalCenter);
                 Look.Icon(g, "wave", Look.Sec, 10, 50, 30);
             };
             lblTab = Look.Line(50, 46, 207, 20, 9.75f, Look.Head);
