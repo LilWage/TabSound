@@ -193,15 +193,78 @@ namespace PartySoundboard
             foreach (Control x in c.Controls) Refont(x);
         }
 
-        /// Every text the app draws itself goes through here, with edges smoothed in shades of grey. Windows' usual
-        /// smoothing (ClearType) colours the edges for the stripes of an LCD, which shows as fringes on OLED screens.
+        // Text looks as it does in a browser: the letters keep their own shapes and widths, also where those end between two
+        // pixels, and their edges are smoothed in shades of grey. Windows' usual way (TextRenderer) makes each letter a whole
+        // number of pixels wide, which spaces them unevenly, and ClearType colours the edges, which shows on OLED screens.
+        static readonly Graphics meter = Meter();
+        static readonly StringFormat whole = Typographic(StringTrimming.None), ended = Typographic(StringTrimming.EllipsisCharacter);
+
+        static Graphics Meter()
+        {
+            var g = Graphics.FromImage(new Bitmap(1, 1));
+            g.TextRenderingHint = TextRenderingHint.AntiAlias;
+            return g;
+        }
+
+        static StringFormat Typographic(StringTrimming trim)
+        {
+            return new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip | StringFormatFlags.MeasureTrailingSpaces, Trimming = trim };
+        }
+
+        static float Up(Font f) { return f.SizeInPoints * meter.DpiY / 72 * f.FontFamily.GetCellAscent(f.Style) / f.FontFamily.GetEmHeight(f.Style); }
+        static float High(Font f) { return Up(f) * (1 + (float)f.FontFamily.GetCellDescent(f.Style) / f.FontFamily.GetCellAscent(f.Style)); }
+
+        /// From one line of a text to the next.
+        public static int Pitch(Font f) { return (int)Math.Round(High(f)); }
+        /// The room a label leaves at both sides of its text.
+        public static int Inset(Font f) { return (int)Math.Ceiling(High(f) / 6); }
+
+        public static int Width(Graphics g, string t, Font f)
+        {
+            f = For(t, f);
+            if (!(t ?? "").All(Has)) return TextRenderer.MeasureText(g, t, f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width;
+            return string.IsNullOrEmpty(t) ? 0 : (int)Math.Ceiling(meter.MeasureString(t, f, PointF.Empty, whole).Width);
+        }
+
+        /// How wide a label has to be for this text.
+        public static int Need(string t, Font f) { return Width(meter, t, f) + 2 * Inset(For(t, f)); }
+
+        /// The text in lines of that width; whatever is left after so many lines is all in the last one.
+        public static List<string> Wrap(string t, Font f, int width, int most)
+        {
+            var lines = new List<string>();
+            while (lines.Count < most - 1)
+            {
+                int end = t.Length;
+                while (end > 0 && Width(meter, t.Substring(0, end), f) > width) end = t.LastIndexOf(' ', end - 1);
+                if (end <= 0 || end == t.Length) break;
+                lines.Add(t.Substring(0, end));
+                t = t.Substring(end + 1);
+            }
+            lines.Add(t);
+            return lines;
+        }
+
+        /// Every text the app draws itself goes through here.
         public static void Draw(Graphics g, string t, Font f, Rectangle r, Color c, TextFormatFlags flags) { DrawIn(g, t, For(t, f), r, c, flags); }
 
         /// The same in exactly this font, whichever is chosen.
         public static void DrawIn(Graphics g, string t, Font f, Rectangle r, Color c, TextFormatFlags flags)
         {
-            g.TextRenderingHint = TextRenderingHint.AntiAlias; // TextRenderer goes by it too
-            TextRenderer.DrawText(g, t, f, r, c, flags);
+            if (string.IsNullOrEmpty(t)) return;
+            g.TextRenderingHint = TextRenderingHint.AntiAlias;
+            if (!t.All(Has)) { TextRenderer.DrawText(g, t, f, r, c, flags); return; } // finds the letters in other fonts; goes by the hint too
+            float w = meter.MeasureString(t, f, PointF.Empty, whole).Width, up = Up(f), high = High(f), x = r.X, y = r.Y;
+            bool tooLong = w > r.Width + .5f && (flags & TextFormatFlags.EndEllipsis) != 0;
+            if (!tooLong && (flags & TextFormatFlags.Right) != 0) x = r.Right - w;
+            else if (!tooLong && (flags & TextFormatFlags.HorizontalCenter) != 0) x = r.X + (r.Width - w) / 2;
+            if ((flags & TextFormatFlags.VerticalCenter) != 0) y += (r.Height - high) / 2;
+            y = (float)Math.Round(y + up) - up; // the letters stand on a whole pixel, so their feet are sharp
+            using (var b = new SolidBrush(c))
+            {
+                if (tooLong) g.DrawString(t, f, b, new RectangleF(x, y, r.Width, high + 2), ended);
+                else g.DrawString(t, f, b, x, y, whole);
+            }
         }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -220,7 +283,7 @@ namespace PartySoundboard
         [DllImport("user32.dll")]
         static extern IntPtr SendMessageW(IntPtr h, int msg, IntPtr w, IntPtr l);
 
-        /// Windows draws what is typed into a text box: this gives it the same smoothing.
+        /// Windows itself draws what is typed into a text box: this gives it grey edges too.
         public static void Smooth(TextBox b)
         {
             IntPtr mine = IntPtr.Zero;
@@ -331,8 +394,6 @@ namespace PartySoundboard
         public static void Focus(Graphics g, Color c, RectangleF r, float radius) { Outline(g, c, 2, r, radius, false); }
 
         public const TextFormatFlags OneLine = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
-
-        public static int Width(Graphics g, string t, Font f) { return TextRenderer.MeasureText(g, t, For(t, f), Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width; }
 
         // the round pictures with a friend's first letter: a dark colour and a light one, the same for the same name everywhere
         static readonly int[][] Faces = { new[] { 0x13304D, 0x8CC4FF }, new[] { 0x3D1A33, 0xFF9ED6 }, new[] { 0x173A2A, 0x86E0B0 },
@@ -451,7 +512,7 @@ namespace PartySoundboard
         static int Colorref(Color c) { return c.R | c.G << 8 | c.B << 16; }
     }
 
-    /// A label that is smoothed like everything else, in a font that has its letters.
+    /// A label that is drawn like everything else, in a font that has its letters.
     public class Words : Label
     {
         public void Suit() { var f = Look.For(Text, Font); if (f != Font) Font = f; }
@@ -459,10 +520,24 @@ namespace PartySoundboard
         protected override void OnTextChanged(EventArgs e) { Suit(); base.OnTextChanged(e); }
         protected override void OnFontChanged(EventArgs e) { base.OnFontChanged(e); Suit(); }
 
+        public override Size GetPreferredSize(Size room)
+        {
+            return AutoSize ? new Size(Look.Need(Text, Font), Look.Pitch(Font)) : base.GetPreferredSize(room);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
-            e.Graphics.TextRenderingHint = TextRenderingHint.AntiAlias;
-            base.OnPaint(e);
+            int pitch = Look.Pitch(Font), inset = Look.Inset(Font), w = Width - 2 * inset;
+            var lines = Look.Wrap(Text, Font, w, Math.Max(1, Height / pitch));
+            bool middle = TextAlign == ContentAlignment.MiddleLeft || TextAlign == ContentAlignment.MiddleRight;
+            var flags = TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter
+                | (TextAlign == ContentAlignment.MiddleRight ? TextFormatFlags.Right : 0);
+            int y = middle ? (Height - lines.Count * pitch) / 2 : 0;
+            foreach (string line in lines)
+            {
+                Look.Draw(e.Graphics, line, Font, new Rectangle(inset, y, w, pitch), ForeColor, flags);
+                y += pitch;
+            }
         }
     }
 

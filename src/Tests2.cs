@@ -356,6 +356,8 @@ namespace PartySoundboard
                     }
                 };
                 Grey(name, Edges(rgb, pic => buffered(pic, null)));
+                // 40 times l, as wide as the font says (126, 140 or 136 pixels) and not 40 times a whole pixel
+                int wide; using (var pic = new Bitmap(1, 1)) using (var g = Graphics.FromImage(pic)) wide = Look.Width(g, new string('l', 40), f); Ok(name + ": letters keep their width: " + wide, Math.Abs(wide - (!bold ? 126 : inter ? 136 : 140)) <= 1);
                 using (var l = new Words { AutoSize = false, Size = all.Size, BackColor = Color.Black, ForeColor = Color.White, Font = f, Text = say }) Grey(name + " in a label", Edges(rgb, pic => l.DrawToBitmap(pic, all)));
                 using (var w = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(-2000, -2000, 320, 80) }) // only drawn in a window that is open
                 using (var box = new TextBox { BorderStyle = BorderStyle.None, Width = 300, BackColor = Color.Black, ForeColor = Color.White, Font = f, Text = say, TabIndex = 1 })
@@ -510,9 +512,9 @@ namespace PartySoundboard
                 var l = c as Label; var b = c as Button; var r = b as RoundButton;
                 if (!Shown(c) || c.Text == "" || (l != null && (l.AutoSize || l.AutoEllipsis)) || (b != null && b.AutoEllipsis) || (l == null && b == null) || c is RailButton) continue;
                 if (r != null && (r.Kind == RoundButton.Kinds.Play || r.Kind == RoundButton.Kinds.Clear || r.Kind == RoundButton.Kinds.Reset)) continue; // only a symbol
-                bool lines = l != null && l.Height >= 2 * l.Font.Height;
-                var size = TextRenderer.MeasureText(c.Text, Look.For(c.Text, c.Font), lines ? new Size(c.Width, 0) : Size.Empty, TextFormatFlags.NoPrefix | (lines ? TextFormatFlags.WordBreak : 0));
-                if (size.Width + (r != null && r.Icon != null ? 21 : 0) > c.Width - (b != null ? 16 : 0) || size.Height > c.Height + 2) yield return c.Text + " (" + size + " in " + c.Size + ")";
+                var font = Look.For(c.Text, c.Font); int pitch = Look.Pitch(font), room = c.Width - (l != null ? 2 * Look.Inset(font) : r != null && r.Icon != null ? 16 + 21 : 16);
+                var lines = Look.Wrap(c.Text, font, room, l != null && l.Height >= 2 * pitch ? 99 : 1); int w; using (var g = c.CreateGraphics()) w = lines.Max(x => Look.Width(g, x, font));
+                if (w > room || lines.Count * pitch > c.Height + 2) yield return c.Text + " (" + w + " by " + lines.Count * pitch + " in " + room + " by " + c.Height + ")";
             }
         }
 

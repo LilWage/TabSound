@@ -891,7 +891,7 @@ namespace PartySoundboard
         void Header()
         {
             lblTitle.Text = Titles[page];
-            lblTitle.Width = TextRenderer.MeasureText(Titles[page], lblTitle.Font).Width + 2;
+            lblTitle.Width = Look.Need(Titles[page], lblTitle.Font);
             int left = lblTitle.Right + 10, right = page == 0 && net.Room != null ? 64 + chip.Left - 12 : page == 1 ? 64 + btnAdd.Left - 12 : ClientSize.Width - 16;
             lblStatus.Bounds = new Rectangle(left, 20, right - left, 22);
             ShowStatus();
