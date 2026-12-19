@@ -8,61 +8,6 @@ using System.Windows.Forms;
 
 namespace PartySoundboard
 {
-    /// Colours and controls that all windows share.
-    public static class Look
-    {
-        public static readonly Color Bg = Color.FromArgb(19, 21, 26), Box = Color.FromArgb(31, 35, 43), Edge = Color.FromArgb(55, 61, 72), Fg = Color.FromArgb(232, 235, 240),
-            Dim = Color.FromArgb(138, 147, 160), Acc = Color.FromArgb(53, 208, 186), Ink = Color.FromArgb(5, 20, 17), Bad = Color.FromArgb(255, 120, 110);
-
-        public static Label Text(string t, int x, int y, float size, Color c, bool bold)
-        {
-            return new Label { Text = t, Location = new Point(x, y), AutoSize = true, ForeColor = c, BackColor = Color.Transparent, UseMnemonic = false,
-                Font = new Font(bold ? "Segoe UI Semibold" : "Segoe UI", size) };
-        }
-
-        /// Text that changes: its place and size never do; what doesn't fit ends in "…".
-        public static Label Line(int x, int y, int w, int h, float size, Color c)
-        {
-            var l = Text("", x, y, size, c, false);
-            l.AutoSize = false;
-            l.Size = new Size(w, h);
-            l.AutoEllipsis = true;
-            return l;
-        }
-
-        public static Button Btn(string t, int x, int y, int w, int h, bool strong)
-        {
-            var b = new Button { Text = t, Location = new Point(x, y), Size = new Size(w, h), FlatStyle = FlatStyle.Flat, UseMnemonic = false,
-                BackColor = strong ? Acc : Box, ForeColor = strong ? Ink : Fg, Cursor = Cursors.Hand,
-                Font = new Font(strong ? "Segoe UI Semibold" : "Segoe UI", 9.5f) };
-            b.FlatAppearance.BorderColor = strong ? Acc : Edge;
-            return b;
-        }
-
-        public static void Strong(Button b, bool strong)
-        {
-            b.BackColor = strong ? Acc : Box;
-            b.ForeColor = strong ? Ink : Fg;
-            b.FlatAppearance.BorderColor = strong ? Acc : Edge;
-        }
-
-        /// On a low screen (or one with large text) the window gets a scroll bar instead of going past the edge.
-        public static void Fit(Form f, int room)
-        {
-            if (f.Height <= room) return;
-            int content = f.ClientSize.Height, frame = f.Height - content;
-            f.ClientSize = new Size(f.ClientSize.Width + SystemInformation.VerticalScrollBarWidth, Math.Max(200, room - frame));
-            f.AutoScroll = true;
-            f.AutoScrollMinSize = new Size(0, content);
-        }
-
-        public static Icon AppIcon(Size size)
-        {
-            using (var f = typeof(Look).Assembly.GetManifestResourceStream("PartySoundboard.ico"))
-                return f == null ? SystemIcons.Application : new Icon(f, size);
-        }
-    }
-
     /// One key with a sound.
     public class Binding
     {
@@ -80,7 +25,7 @@ namespace PartySoundboard
         readonly Binding[] keys;
         readonly Binding tab;
         readonly Library library;
-        readonly Button[] btnKey = new Button[Rows + 1], btnSound = new Button[Rows + 1], btnPlay = new Button[Rows + 1], btnClear = new Button[Rows + 1];
+        readonly RoundButton[] btnKey = new RoundButton[Rows + 1], btnSound = new RoundButton[Rows + 1], btnPlay = new RoundButton[Rows + 1], btnClear = new RoundButton[Rows + 1];
         readonly Label lblStatus;
         readonly Button btnAgain;
         int capturing = -1;
@@ -119,6 +64,7 @@ namespace PartySoundboard
             {
                 int i = n, y = RowTop + (i == TabRow ? 0 : i + 1) * RowStep;
                 btnKey[i] = Look.Btn("", 16, y, 160, RowHeight, false);
+                btnKey[i].Kind = RoundButton.Kinds.Key;
                 btnKey[i].AutoEllipsis = true;
                 btnKey[i].Click += (s, e) => { if (i == TabRow) { StopCapture(Hint, false); Say("Tab always has this row. Other keys go below.", false); } else if (capturing == i) StopCapture(Hint, false); else WaitForKey(i); };
                 btnSound[i] = Look.Btn("", 184, y, 164, RowHeight, false);
@@ -126,20 +72,24 @@ namespace PartySoundboard
                 btnSound[i].AutoEllipsis = true;
                 btnSound[i].Click += (s, e) => Choose(i);
                 btnPlay[i] = Look.Btn("▶", 356, y, 30, RowHeight, false);
+                btnPlay[i].Kind = RoundButton.Kinds.Play;
                 btnPlay[i].Click += (s, e) => { StopCapture(Hint, false); if (Try != null) Try(At(i)); };
                 btnClear[i] = Look.Btn("✕", 394, y, 30, RowHeight, false);
+                btnClear[i].Kind = RoundButton.Kinds.Clear;
                 btnClear[i].Click += (s, e) => Clear(i);
-                foreach (var b in new[] { btnKey[i], btnSound[i], btnPlay[i], btnClear[i] }) { b.TabStop = false; Controls.Add(b); }
+                // the keyboard goes through the rows as they are seen: Tab first, then left to right
+                int seen = (i == TabRow ? 0 : i + 1) * 4, col = 0;
+                foreach (var b in new[] { btnKey[i], btnSound[i], btnPlay[i], btnClear[i] }) { b.TabIndex = seen + col++; Controls.Add(b); }
             }
             lblStatus = Look.Line(16, 442, 408, 20, 9.5f, Look.Dim);
             Controls.Add(lblStatus);
             var folder = Look.Btn("Open the folder", 16, 468, 200, 28, false);
             folder.Click += (s, e) => OpenFolder();
-            folder.TabStop = false;
+            folder.TabIndex = (Rows + 1) * 4;
             Controls.Add(folder);
             btnAgain = Look.Btn("Ask again about refused ones", 224, 468, 200, 28, false);
             btnAgain.Click += (s, e) => { if (AskAgain != null) AskAgain(); Say("Friends' sounds you said No to are offered again.", false); };
-            btnAgain.TabStop = false;
+            btnAgain.TabIndex = (Rows + 1) * 4 + 1;
             Controls.Add(btnAgain);
 
             DragEnter += (s, e) => e.Effect = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
@@ -174,16 +124,30 @@ namespace PartySoundboard
                 var k = keys[i];
                 bool now = capturing == i;
                 Set(btnKey[i], now ? "Press keys…" : k.Key.IsNone ? "Set key" : k.Key.Name, now ? Look.Acc : k.Key.IsNone ? Look.Dim : Look.Fg);
-                btnKey[i].FlatAppearance.BorderColor = now ? Look.Acc : Look.Edge;
+                btnKey[i].Lit = now;
+                btnKey[i].Empty = k.Key.IsNone;
                 Set(btnSound[i], k.Sound != null ? k.Sound.Ref.Title : k.Missing != "" ? "File is gone: choose again" : "Choose a sound…", k.Sound != null ? Look.Fg : k.Missing != "" ? Look.Bad : Look.Dim);
+                btnSound[i].Empty = k.Sound == null && k.Missing == "";
                 btnPlay[i].Enabled = k.Sound != null;
                 btnClear[i].Enabled = k.Sound != null || !k.Key.IsNone || k.Missing != "";
+                Describe(i, k.Key.IsNone ? "row " + (i + 2) : k.Key.Name);
             }
             bool usual = tab.Sound != null && tab.Sound.Ref.Hash == Sound.DefaultHash, any = tab.Sound != null || tab.Alone != "";
             Set(btnKey[TabRow], "Tab", Look.Fg);
             Set(btnSound[TabRow], usual ? "scoreboard (default)" : tab.Sound != null ? tab.Sound.Ref.Title : tab.Alone != "" ? tab.Alone + " (only you)" : "File is gone: choose again", any ? Look.Fg : Look.Bad);
             btnPlay[TabRow].Enabled = any;
             btnClear[TabRow].Enabled = !usual; // back to the default
+            Describe(TabRow, "Tab");
+        }
+
+        /// What a screen reader says for the buttons of a row, which show only a symbol or a name.
+        void Describe(int i, string key)
+        {
+            string play = "Play the sound of " + key + " only for you", clear = i == TabRow ? "Give Tab its default sound back" : "Empty the row of " + key;
+            if (btnPlay[i].AccessibleName != play) btnPlay[i].AccessibleName = play;
+            if (btnClear[i].AccessibleName != clear) btnClear[i].AccessibleName = clear;
+            string sound = "Sound for " + key + ": " + btnSound[i].Text;
+            if (btnSound[i].AccessibleName != sound) btnSound[i].AccessibleName = sound;
         }
 
         void Done()
@@ -212,6 +176,7 @@ namespace PartySoundboard
 
         protected override bool ProcessCmdKey(ref Message m, Keys keyData)
         {
+            if (capturing < 0 && keyData == Keys.Escape) { Close(); return true; } // it only hides
             if (capturing < 0) return base.ProcessCmdKey(ref m, keyData);
             int vk = (int)(keyData & Keys.KeyCode);
             if (vk == 0x1B) { StopCapture(Hint, false); return true; }
@@ -335,6 +300,12 @@ namespace PartySoundboard
                 Show(main);
             }
             Activate();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Look.Frame(this);
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)

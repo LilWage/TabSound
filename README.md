@@ -23,7 +23,7 @@ A small Windows app: one file, no installer, no account. (It used to be called T
 - Only one sound plays at a time: a new one takes over from the one before.
 - **In the room** shows who is in, how they are connected, and how many times everyone has pressed a key since
   opening PartySoundboard.
-- Tick **Closing hides it in the tray** to keep it going without the window. Click its icon next to the
+- Turn on **Closing hides it in the tray** to keep it going without the window. Click its icon next to the
   clock to open it again; right-click it to quit.
 - If it does nothing in a game that runs as administrator, start PartySoundboard as administrator too.
 
@@ -37,6 +37,8 @@ added below it:
 2. Click **Choose a sound...**, or drop files onto the window.
 
 ▶ plays it only for you, ✕ empties the row (or gives Tab its default clip back). Changes are saved right away.
+The window works with the keyboard too: in it, the Tab key goes from button to button, row by row (it plays nothing
+there), and Esc closes it.
 
 Almost any sound file works, like mp3, wav, ogg (also voice messages), m4a, flac or wma, and the sound of a video like mp4. Up
 to about two minutes fit. Whatever friends couldn't play is converted to mp3 or wav on your PC. A copy is kept in the `sounds`
@@ -108,6 +110,7 @@ On GitHub, the version comes from the release's tag (like `v2.0`); otherwise fro
 | --- | --- |
 | `MainWindow.cs` | the window, the settings, the start |
 | `SoundsWindow.cs` | the window for the sounds |
+| `Look.cs` | colours, the dark window frame, and the buttons, switches and text fields both windows draw |
 | `Keys.cs` | noticing the keys |
 | `Sounds.cs` | sound files and playing them |
 | `Convert.cs`, `Vorbis.cs` | turning other files into mp3 or wav |
