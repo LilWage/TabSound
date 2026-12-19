@@ -363,6 +363,16 @@ namespace PartySoundboard
         static string Places(Form f) { return f.ClientSize + " " + string.Join("\n", All(f).Where(c => !(c is Label && (c.Parent == f || (c.Parent is Card && ((Card)c.Parent).Title == "Sounds from friends")))).Select((c, i) => i + " " + c.GetType().Name + " " + c.Bounds)); }
         static bool Shown(Control c) { for (var p = c; p != null; p = p.Parent) if (!p.Visible && !(p is Form && p.Parent == null)) return false; return true; }
 
+        /// Whether a control is set to show, also before its window has been shown, when Visible still says false.
+        static readonly System.Reflection.MethodInfo getState = typeof(Control).GetMethod("GetState", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic, null, new[] { typeof(int) }, null);
+        static readonly System.Reflection.FieldInfo isVisible = typeof(Control).GetField("is_visible", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic); // Mono
+        static bool SetToShow(Control c)
+        {
+            if (getState != null) return (bool)getState.Invoke(c, new object[] { 2 }); // STATE_VISIBLE
+            return isVisible != null ? (bool)isVisible.GetValue(c) : c.Visible;
+        }
+        static bool WillShow(Control c) { for (var p = c; p != null && !(p is Form && p.Parent == null); p = p.Parent) if (!SetToShow(p)) return false; return true; }
+
         static Bitmap Shot(Form f) { Application.DoEvents(); var b = new Bitmap(f.Width, f.Height); f.DrawToBitmap(b, new Rectangle(0, 0, f.Width, f.Height)); return b; }
 
         /// True if the two pictures differ only inside these parts of the window.

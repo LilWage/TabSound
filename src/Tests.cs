@@ -522,6 +522,25 @@ namespace PartySoundboard
                     foreach (var w in all) if (Array.IndexOf(all, q) < Array.IndexOf(all, w))
                         Ok("overlap: " + q.GetType().Name + " " + q.Text + " " + q.Bounds + " / " + w.GetType().Name + " " + w.Text + " " + w.Bounds, !System.Drawing.Rectangle.Inflate(q.Bounds, 0, -1).IntersectsWith(System.Drawing.Rectangle.Inflate(w.Bounds, 0, -1))); // labels have an empty edge
                 }
+                // the same inside every page and card, page by page, for what the page shows
+                for (int page = 0; page < 3; page++)
+                {
+                    form.ShowPage(page); form.PerformLayout();
+                    int boxes = 0;
+                    foreach (var holder in All(form).Where(h => h.Controls.Count > 1 && WillShow(h)))
+                    {
+                        boxes++;
+                        string where = "page " + page + ", " + holder.GetType().Name + " " + (holder is Card ? ((Card)holder).Title : holder.Text);
+                        var kids = holder.Controls.Cast<System.Windows.Forms.Control>().Where(kid => SetToShow(kid) && kid.GetType() != typeof(System.Windows.Forms.Panel) && !(kid is System.Windows.Forms.Label && kid.Text == "")).ToArray();
+                        foreach (var q in kids)
+                        {
+                            Ok(where + ", inside: " + q.GetType().Name + " " + q.Text + " " + q.Bounds, holder.ClientRectangle.Contains(q.Bounds));
+                            foreach (var w in kids) if (Array.IndexOf(kids, q) < Array.IndexOf(kids, w))
+                                Ok(where + ", overlap: " + q.GetType().Name + " " + q.Text + " " + q.Bounds + " / " + w.GetType().Name + " " + w.Text + " " + w.Bounds, !System.Drawing.Rectangle.Inflate(q.Bounds, 0, -1).IntersectsWith(System.Drawing.Rectangle.Inflate(w.Bounds, 0, -1)));
+                        }
+                    }
+                    Ok("page " + page + " has cards to check: " + boxes, boxes >= 2);
+                }
             }
             Directory.Delete(data, true);
 
