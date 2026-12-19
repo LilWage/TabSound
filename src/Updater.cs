@@ -1,4 +1,4 @@
-// Updates TabSound from its releases on GitHub. Nothing is installed without a click, only TabSound.exe is
+// Updates PartySoundboard from its releases on GitHub. Nothing is installed without a click, only the program itself is
 // replaced, and settings, room and sound stay as they are.
 using System;
 using System.Collections.Generic;
@@ -12,7 +12,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Web.Script.Serialization;
 
-namespace TabSound
+namespace PartySoundboard
 {
     public class Release
     {
@@ -26,10 +26,12 @@ namespace TabSound
     {
 #if UPDATETEST
         // only in the program the checks build for themselves
-        const string Latest = "http://localhost:47811/latest", From = "http://localhost:47811/download/";
+        const string Latest = "http://localhost:47811/latest";
+        static readonly string[] From = { "http://localhost:47811/download/" };
 #else
-        const string Latest = "https://api.github.com/repos/LilWage/TabSound/releases/latest";
-        const string From = "https://github.com/LilWage/TabSound/releases/download/";
+        // the project's number stays the same when it gets another name
+        const string Latest = "https://api.github.com/repositories/1503133763/releases/latest";
+        static readonly string[] From = { "https://github.com/LilWage/PartySoundboard/releases/download/", "https://github.com/LilWage/TabSound/releases/download/" };
 #endif
         const int MaxSize = 20 * 1024 * 1024;
 
@@ -77,7 +79,9 @@ namespace TabSound
                 {
                     var a = (Dictionary<string, object>)x;
                     string url = a["browser_download_url"] as string, digest = a.ContainsKey("digest") ? a["digest"] as string : null;
-                    if ((a["name"] as string) != "TabSound.zip" || url == null || !url.StartsWith(From, StringComparison.Ordinal)) continue;
+                    string name = a["name"] as string;
+                    // TabSound.zip is the same program, for versions before v2
+                    if ((name != "PartySoundboard.zip" && (name != "TabSound.zip" || r.Url != null)) || url == null || !From.Any(f => url.StartsWith(f, StringComparison.Ordinal))) continue;
                     if (digest == null || !digest.StartsWith("sha256:") || digest.Length != 71) continue;
                     r.Url = url;
                     r.Sha256 = digest.Substring(7).ToLowerInvariant();
@@ -95,7 +99,7 @@ namespace TabSound
             return r;
         }
 
-        /// The new TabSound.exe, checked against the checksum GitHub made of the download.
+        /// The new program, checked against the checksum GitHub made of the download.
         public static byte[] Download(Release r)
         {
             if (!r.Ready || r.Size <= 0 || r.Size > MaxSize) throw new InvalidDataException("There is no download yet.");
@@ -108,18 +112,18 @@ namespace TabSound
                 if (zip.Length != size || Room.Hex(sha.ComputeHash(zip)) != sha256) throw new InvalidDataException("The download was damaged. Try again.");
             using (var z = new ZipArchive(new MemoryStream(zip), ZipArchiveMode.Read))
             {
-                var e = z.Entries.Where(x => x.FullName.Replace('\\', '/') == "TabSound/TabSound.exe").ToArray();
-                if (e.Length != 1 || e[0].Length > MaxSize) throw new InvalidDataException("The download has no TabSound.exe.");
+                var e = z.Entries.Where(x => x.FullName.Replace('\\', '/') == "PartySoundboard/PartySoundboard.exe" || x.FullName.Replace('\\', '/') == "TabSound/TabSound.exe").ToArray();
+                if (e.Length != 1 || e[0].Length > MaxSize) throw new InvalidDataException("The download has no program in it.");
                 using (var s = e[0].Open())
                 {
                     byte[] exe = ReadAll(s, MaxSize);
-                    if (exe.Length < 1024 || exe[0] != 'M' || exe[1] != 'Z') throw new InvalidDataException("The download has no TabSound.exe.");
+                    if (exe.Length < 1024 || exe[0] != 'M' || exe[1] != 'Z') throw new InvalidDataException("The download has no program in it.");
                     return exe;
                 }
             }
         }
 
-        static string Old(string exe) { return Path.Combine(Path.GetDirectoryName(exe), "TabSound.old.exe"); }
+        static string Old(string exe) { return Path.Combine(Path.GetDirectoryName(exe), Path.GetFileNameWithoutExtension(exe) + ".old.exe"); }
 
         /// Puts the new program in place of the running one. Windows lets a running program be renamed, not
         /// overwritten. If anything goes wrong, the old one is back where it was.
@@ -152,12 +156,36 @@ namespace TabSound
         {
             try { File.Delete(Old(exe)); } catch { }
             try { File.Delete(exe + ".new"); } catch { }
+            if (!string.Equals(Path.GetFileName(exe), NewName, StringComparison.OrdinalIgnoreCase)) return;
+            try { File.Delete(Path.Combine(Path.GetDirectoryName(exe), "TabSound.old.exe")); } catch { }
+        }
+
+        const string NewName = "PartySoundboard.exe";
+
+        /// An update from TabSound is still called TabSound.exe: goes on as PartySoundboard.exe. The old file stays, so
+        /// shortcuts to it keep working, and only opens the new one. True if that one runs now.
+        public static bool TakeNewName(string exe, string[] args)
+        {
+            if (!string.Equals(Path.GetFileName(exe), "TabSound.exe", StringComparison.OrdinalIgnoreCase) || args.Contains("--screenshot")) return false;
+            string fresh = Path.Combine(Path.GetDirectoryName(exe), NewName);
+            try
+            {
+                bool first = !File.Exists(fresh);
+                if (first)
+                {
+                    File.Copy(exe, fresh + ".new", true);
+                    File.Move(fresh + ".new", fresh);
+                }
+                Restart(fresh, (args.Contains("--local") ? "--local" : "") + (first ? "" : " --quiet"));
+                return true;
+            }
+            catch { return false; } // then under the old name
         }
 
         static byte[] Get(string url, int max)
         {
             var q = (HttpWebRequest)WebRequest.Create(url);
-            q.UserAgent = "TabSound";
+            q.UserAgent = "PartySoundboard";
             q.Timeout = 15000;
             q.ReadWriteTimeout = 30000;
             using (var a = (HttpWebResponse)q.GetResponse())

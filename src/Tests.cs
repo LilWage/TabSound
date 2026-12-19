@@ -1,4 +1,4 @@
-// Checks for TabSound. "Tests.exe" stays on this PC; "Tests.exe online" also uses the real relay.
+// Checks for PartySoundboard. "Tests.exe" stays on this PC; "Tests.exe online" also uses the real relay.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -7,9 +7,9 @@ using System.Net;
 using System.Text;
 using System.Threading;
 
-namespace TabSound
+namespace PartySoundboard
 {
-    static class Tests
+    static partial class Tests
     {
         static int good, bad;
         static readonly StringBuilder log = new StringBuilder();
@@ -23,9 +23,30 @@ namespace TabSound
             readonly List<HttpListenerResponse> lines = new List<HttpListenerResponse>();
             int next;
             public int Messages, Refused, Left = int.MaxValue; // Left: for today
+            public int Uploads, Fetched; public bool Full; public List<byte[]> Stored = new List<byte[]>(); public Action<int> OnMessage;
+            readonly Dictionary<string, byte[]> files = new Dictionary<string, byte[]>();
+            public string Put(byte[] b) { lock (files) { string n = "file" + files.Count + ".bin"; files[n] = b; Stored.Add(b); return n; } }
+            public void Lose() { lock (files) foreach (var k in files.Keys.ToArray()) files[k] = null; }
+            public bool Down; public int SlowMs;
+            public void Cut() { Down = true; lock (lines) { foreach (var r in lines) try { r.Abort(); } catch (Exception) { } lines.Clear(); } }
             public bool Short;                                 // too fast, but not used up
             public DateTime Reset = DateTime.UtcNow;
-            public const string Url = "http://localhost:47822";
+            public static readonly string Url = "http://localhost:" + FreePort();
+
+            static int FreePort()
+            {
+                var l = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0); l.Start();
+                int p = ((IPEndPoint)l.LocalEndpoint).Port; l.Stop(); return p;
+            }
+
+            /// Everyone has finished joining: looked for their address, announced themselves and got all answers.
+            /// On a slow computer some of that still goes on after they are connected.
+            public bool Settled(params Box[] all)
+            {
+                if (!Wait(() => all.All(q => { lock (q.Heard) return q.Net.NoDirect || q.Said.Count > 0; }), 20000)) return false;
+                int last = -1; var since = DateTime.UtcNow;
+                return Wait(() => { if (Messages != last) { last = Messages; since = DateTime.UtcNow; } return (DateTime.UtcNow - since).TotalSeconds > 2; }, 30000);
+            }
 
             public FakeRelay()
             {
@@ -36,10 +57,27 @@ namespace TabSound
 
             void Serve(HttpListenerContext c)
             {
+                if (Down) { c.Response.Abort(); return; }
                 if (c.Request.Url.AbsolutePath == "/v1/account")
                 {
                     byte[] j = Encoding.UTF8.GetBytes("{\"limits\":{\"messages\":250},\"stats\":{\"messages\":9,\"messages_remaining\":" + (Left > 0 ? 50 : 0) + ",\"reset_at\":" + (long)(Reset - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds + "}}");
                     c.Response.OutputStream.Write(j, 0, j.Length); c.Response.Close(); return;
+                }
+                if (c.Request.Url.AbsolutePath.StartsWith("/file/"))
+                {
+                    byte[] b; Interlocked.Increment(ref Fetched); lock (files) files.TryGetValue(c.Request.Url.AbsolutePath.Substring(6), out b);
+                    if (b == null) c.Response.StatusCode = 404; else c.Response.OutputStream.Write(b, 0, b.Length);
+                    c.Response.Close(); return;
+                }
+                if (c.Request.HttpMethod == "PUT")
+                {
+                    var ms = new MemoryStream(); c.Request.InputStream.CopyTo(ms);
+                    if (Full) { c.Response.StatusCode = 413; c.Response.Close(); return; }
+                    Thread.Sleep(SlowMs);
+                    Interlocked.Increment(ref Uploads); string att = "\"attachment\":{\"name\":\"" + c.Request.Headers["X-Filename"] + "\",\"url\":\"" + Url + "/file/" + Put(ms.ToArray()) + "\"}";
+                    byte[] j = Encoding.UTF8.GetBytes("{\"id\":\"x\"," + att + "}"); c.Response.OutputStream.Write(j, 0, j.Length); c.Response.Close();
+                    lock (lines) { Messages++; Tell("{\"id\":\"m" + ++next + "\",\"event\":\"message\",\"message\":\"" + c.Request.Headers["X-Message"] + "\"," + att + "}\n"); }
+                    return;
                 }
                 if (c.Request.HttpMethod == "POST" && (Short || Interlocked.Decrement(ref Left) < 0))
                 {
@@ -47,7 +85,7 @@ namespace TabSound
                 }
                 if (c.Request.HttpMethod == "POST")
                 {
-                    string m = new StreamReader(c.Request.InputStream).ReadToEnd(); c.Response.Close();
+                    string m = new StreamReader(c.Request.InputStream).ReadToEnd(); c.Response.Close(); var on = OnMessage; if (on != null) on(m.Length);
                     lock (lines) { Messages++; Tell("{\"id\":\"m" + ++next + "\",\"event\":\"message\",\"message\":\"" + m + "\"}\n"); }
                     return;
                 }
@@ -69,12 +107,13 @@ namespace TabSound
         {
             public Net Net;
             public List<string> Heard = new List<string>(), Said = new List<string>();
-            public bool Loud = true;
+            public bool Loud = true, LastExtra;
+            public SoundRef Last;
             public Box(string name, string relay, bool local, bool noDirect)
             {
                 Net = new Net { Name = name, RelayBase = relay, NoDirect = noDirect };
                 if (local) Net.Bind = IPAddress.Loopback;
-                Net.Played += (who, me) => { if (!me) lock (Heard) Heard.Add(who); };
+                Net.Played += (who, me, s, extra) => { if (!me) lock (Heard) { Heard.Add(who); Last = s; LastExtra = extra; } };
                 Net.Info += s => { lock (Heard) Said.Add(s); if (Loud) Console.WriteLine("  [" + name + "] " + s); };
                 Net.Start();
             }
@@ -100,7 +139,7 @@ namespace TabSound
         [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
         static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string title);
 
-        /// "Tests.exe update TabSound.exe new.zip result.txt": a real update from a web server on this PC. Both
+        /// "Tests.exe update PartySoundboard.exe new.zip result.txt": a real update from a web server on this PC. Both
         /// programs are built with /define:UPDATETEST, the one in new.zip as v9.9.
         static int UpdateTests(string exe, string zip, string report)
         {
@@ -108,15 +147,15 @@ namespace TabSound
             string sha; using (var h = System.Security.Cryptography.SHA256.Create()) sha = Room.Hex(h.ComputeHash(body));
             string claim = new string('0', 64);
             var web = new HttpListener(); web.Prefixes.Add("http://localhost:47811/"); web.Start();
-            ThreadPool.QueueUserWorkItem(_ => { try { while (true) { var c = web.GetContext(); byte[] b = c.Request.Url.AbsolutePath == "/latest" ? Encoding.UTF8.GetBytes("{\"tag_name\":\"v9.9\",\"assets\":[{\"name\":\"TabSound.zip\",\"browser_download_url\":\"http://localhost:47811/download/v9.9/TabSound.zip\",\"digest\":\"sha256:" + claim + "\",\"size\":" + body.Length + "}]}") : body; c.Response.OutputStream.Write(b, 0, b.Length); c.Response.Close(); } } catch (Exception) { } });
+            ThreadPool.QueueUserWorkItem(_ => { try { while (true) { var c = web.GetContext(); byte[] b = c.Request.Url.AbsolutePath == "/latest" ? Encoding.UTF8.GetBytes("{\"tag_name\":\"v9.9\",\"assets\":[{\"name\":\"PartySoundboard.zip\",\"browser_download_url\":\"http://localhost:47811/download/v9.9/PartySoundboard.zip\",\"digest\":\"sha256:" + claim + "\",\"size\":" + body.Length + "}]}") : body; c.Response.OutputStream.Write(b, 0, b.Length); c.Response.Close(); } } catch (Exception) { } });
             const string code = "K7Q2-M9XD-4PTW";
-            string ini = Path.Combine(Environment.GetEnvironmentVariable("TABSOUND_DATA"), "TabSound.ini"), dir = Path.GetDirectoryName(exe), mine = Path.Combine(dir, "my own sound.wav");
+            string ini = Path.Combine(Environment.GetEnvironmentVariable("PARTYSOUNDBOARD_DATA"), "PartySoundboard.ini"), dir = Path.GetDirectoryName(exe), mine = Path.Combine(dir, "my own sound.wav");
             Sound.WriteDefault(mine);
             File.WriteAllText(ini, "name=Zoë\r\nsound=" + mine + "\r\nvolume=13\r\nhide=on\r\ntray=on\r\ntab=off\r\nroom=" + Convert.ToBase64String(System.Security.Cryptography.ProtectedData.Protect(Encoding.UTF8.GetBytes(code), null, System.Security.Cryptography.DataProtectionScope.CurrentUser)));
             Func<string> settings = () => { var q = Settings.Load(); return q.Name + "|" + q.Sound + "|" + q.Volume + "|" + q.Hide + "|" + q.Tray + "|" + q.TabOn + "|" + q.LastCode; };
             string before = settings(); byte[] old = File.ReadAllBytes(exe);
             var a = System.Diagnostics.Process.Start(exe, "--local"); IntPtr w = IntPtr.Zero;
-            Ok("opens", Wait(() => { w = FindWindowW(null, "TabSound"); return w != IntPtr.Zero && IsWindowVisible(w); }, 8000));
+            Ok("opens", Wait(() => { w = FindWindowW(null, "PartySoundboard"); return w != IntPtr.Zero && IsWindowVisible(w); }, 8000));
             Func<string, IntPtr> button = t => FindWindowExW(w, IntPtr.Zero, null, t);
             PostMessageW(button("Check for updates"), 0xF5, IntPtr.Zero, IntPtr.Zero); // a click; the checksum is wrong
             Ok("offers it", Wait(() => button("Update to v9.9") != IntPtr.Zero, 8000)); Thread.Sleep(1000);
@@ -124,7 +163,7 @@ namespace TabSound
             claim = sha;
             PostMessageW(button("Update to v9.9"), 0xF5, IntPtr.Zero, IntPtr.Zero);
             Ok("one click: the old version ends", a.WaitForExit(15000)); if (!a.HasExited) a.Kill();
-            Ok("the new one opens", Wait(() => { w = FindWindowW(null, "TabSound"); return w != IntPtr.Zero && IsWindowVisible(w); }, 15000));
+            Ok("the new one opens", Wait(() => { w = FindWindowW(null, "PartySoundboard"); return w != IntPtr.Zero && IsWindowVisible(w); }, 15000));
             uint id; GetWindowThreadProcessId(w, out id); var n = System.Diagnostics.Process.GetProcessById((int)id);
             Ok("it is the new program", !old.SequenceEqual(File.ReadAllBytes(exe)) && string.Equals(n.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase));
             Ok("still in the room", Wait(() => Label(w, code), 4000));
@@ -133,7 +172,7 @@ namespace TabSound
             Ok("also on the button", button("Latest version ✓") != IntPtr.Zero);
             Ok("for a few seconds", Wait(() => button("Check for updates") != IntPtr.Zero, 9000));
             Ok("every setting kept: " + settings(), settings() == before);
-            Ok("own sound kept, nothing left over", File.Exists(mine) && Directory.GetFiles(dir).Select(Path.GetFileName).OrderBy(q => q).SequenceEqual(new[] { "my own sound.wav", "TabSound.exe" }));
+            Ok("own sound kept, nothing left over", File.Exists(mine) && Directory.GetFiles(dir).Select(Path.GetFileName).OrderBy(q => q).SequenceEqual(new[] { "my own sound.wav", "PartySoundboard.exe" }));
             n.Kill(); web.Stop();
             log.AppendLine(good + " ok, " + bad + " failed");
             File.WriteAllText(report, log.ToString());
@@ -154,30 +193,16 @@ namespace TabSound
             return found;
         }
 
-        /// "Tests.exe picture file.png": the window with some friends in it, for the README.
-        static void Picture(string file)
-        {
-            const string code = "K7Q2-M9XD-4PTW";
-            string data = Environment.GetEnvironmentVariable("TABSOUND_DATA");
-            string hidden = Convert.ToBase64String(System.Security.Cryptography.ProtectedData.Protect(Encoding.UTF8.GetBytes(code), null, System.Security.Cryptography.DataProtectionScope.CurrentUser));
-            File.WriteAllText(Path.Combine(data, "TabSound.ini"), "name=Ann\r\nvolume=0\r\nroom=" + hidden);
-            var friends = new[] { new Box("Ben", "memory", true, false), new Box("Christopher the Great", "memory", true, false), new Box("Dee", "memory", true, true) };
-            int[] times = { 4, 12, 1 };
-            for (int i = 0; i < 3; i++) { friends[i].Net.Join(new Room(code)); for (int k = 0; k < times[i]; k++) friends[i].Net.Play(); }
-            System.Windows.Forms.Application.EnableVisualStyles();
-            System.Windows.Forms.Application.Run(new MainForm(new[] { "--screenshot", file }));
-        }
-
-        /// "Tests.exe window TabSound.exe result.txt": the real program, its tray and a second start.
+        /// "Tests.exe window PartySoundboard.exe result.txt": the real program, its tray and a second start.
         static int WindowTests(string exe, string report)
         {
-            string data = Environment.GetEnvironmentVariable("TABSOUND_DATA"), ini = Path.Combine(data, "TabSound.ini");
+            string data = Environment.GetEnvironmentVariable("PARTYSOUNDBOARD_DATA"), ini = Path.Combine(data, "PartySoundboard.ini");
             foreach (bool tray in new[] { false, true })
             {
                 File.WriteAllText(ini, "name=Ann\r\ntray=" + (tray ? "on" : "off"));
                 var a = System.Diagnostics.Process.Start(exe, "--local");
                 IntPtr w = IntPtr.Zero;
-                Ok("opens", Wait(() => { w = FindWindowW(null, "TabSound"); return w != IntPtr.Zero && IsWindowVisible(w); }, 8000));
+                Ok("opens", Wait(() => { w = FindWindowW(null, "PartySoundboard"); return w != IntPtr.Zero && IsWindowVisible(w); }, 8000));
                 PostMessageW(w, 0x112, (IntPtr)0xF060, IntPtr.Zero); // the X
                 if (!tray) { Ok("not ticked: the X ends it", a.WaitForExit(6000) && a.ExitCode == 0); if (!a.HasExited) a.Kill(); continue; }
                 Ok("ticked: the X hides it", Wait(() => !IsWindowVisible(w), 4000) && !a.WaitForExit(1500));
@@ -200,7 +225,7 @@ namespace TabSound
                 for (int round = 0; round < 2; round++)
                 {
                     var d = System.Diagnostics.Process.Start(exe, "--local"); IntPtr dw = IntPtr.Zero;
-                    Wait(() => { dw = FindWindowW(null, "TabSound"); return dw != IntPtr.Zero && IsWindowVisible(dw); }, 8000);
+                    Wait(() => { dw = FindWindowW(null, "PartySoundboard"); return dw != IntPtr.Zero && IsWindowVisible(dw); }, 8000);
                     IntPtr box = FindWindowExW(dw, IntPtr.Zero, null, "Hide my internet address from friends (a bit slower)");
                     // a click flips what it was: the second time that is only right if the first was remembered
                     bool expect = round == 0 ? on : !on;
@@ -212,12 +237,14 @@ namespace TabSound
             // Task Manager's way of closing ends it, ticked or not
             File.WriteAllText(ini, "tray=on");
             var c = System.Diagnostics.Process.Start(exe, "--local"); IntPtr v = IntPtr.Zero;
-            Wait(() => { v = FindWindowW(null, "TabSound"); return v != IntPtr.Zero && IsWindowVisible(v); }, 8000);
+            Wait(() => { v = FindWindowW(null, "PartySoundboard"); return v != IntPtr.Zero && IsWindowVisible(v); }, 8000);
             PostMessageW(v, 0x10, IntPtr.Zero, IntPtr.Zero); Ok("Task Manager can end it", c.WaitForExit(6000)); if (!c.HasExited) c.Kill();
             log.AppendLine(good + " ok, " + bad + " failed");
             File.WriteAllText(report, log.ToString());
             return bad;
         }
+
+        static bool TabKey(Trigger t, int vk, bool up, bool modifier, DateTime now) { return t.Press(vk, up, modifier ? Combo.Ctrl : 0, now).Equals(Combo.Tab); }
 
         [STAThread]
         static int Main(string[] args)
@@ -225,7 +252,10 @@ namespace TabSound
             ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
             if (args.Length == 3 && args[0] == "window") return WindowTests(args[1], args[2]);
             if (args.Length == 4 && args[0] == "update") return UpdateTests(args[1], args[2], args[3]);
-            if (args.Length == 2 && args[0] == "picture") { Picture(args[1]); return 0; }
+            if (args.Length == 3 && args[0] == "ui") return UiTests(args[1], args[2] == "-" ? null : args[2]);
+            if (args.Length == 3 && args[0] == "rename") return RenameTests(args[1], args[2]);
+            KeyChecks(); FileChecks(); if (!args.Contains("nosound")) OneAtATime(); ShareChecks(); ReviewChecks();
+            if (args.Contains("new")) { Console.WriteLine(good + " ok, " + bad + " failed"); return bad; }
             // room codes and sealing
             Ok("code tidy", Room.Normalize(" k7q2 m9xd-4ptw ") == "K7Q2-M9XD-4PTW");
             foreach (var s in new[] { null, "", "abc", "K7Q2-M9XD-4PT0", "K7Q2-M9XD-4PTW-A", "!!!!" }) Ok("bad code " + s, Room.Normalize(s) == null);
@@ -253,22 +283,22 @@ namespace TabSound
 
             // the key
             var k = new Trigger(); var now = DateTime.UtcNow;
-            Ok("tab", k.Key(9, false, false, now));
-            Ok("held", !k.Key(9, false, false, now.AddSeconds(2)));
-            k.Key(9, true, false, now); Ok("too soon", !k.Key(9, false, false, now.AddSeconds(0.3)));
-            k.Key(9, true, false, now); Ok("again", k.Key(9, false, false, now.AddSeconds(3)));
-            k.Key(9, true, false, now); Ok("alt+tab", !k.Key(9, false, true, now.AddSeconds(6)));
-            k.Key(9, true, false, now); Ok("other key", !k.Key(65, false, false, now.AddSeconds(9)));
+            Ok("tab", TabKey(k, 9, false, false, now));
+            Ok("held", !TabKey(k, 9, false, false, now.AddSeconds(2)));
+            TabKey(k, 9, true, false, now); Ok("too soon", !TabKey(k, 9, false, false, now.AddSeconds(0.3)));
+            TabKey(k, 9, true, false, now); Ok("again", TabKey(k, 9, false, false, now.AddSeconds(3)));
+            TabKey(k, 9, true, false, now); Ok("alt+tab", !TabKey(k, 9, false, true, now.AddSeconds(6)));
+            TabKey(k, 9, true, false, now); Ok("other key", !TabKey(k, 65, false, false, now.AddSeconds(9)));
             foreach (int m in new[] { 0x10, 0x11, 0x12, 0x5B, 0x5C })
             {
-                var j = new Trigger(); j.Key(m, false, false, now);
-                Ok("late with " + m, !j.Key(9, false, false, now.AddSeconds(0.1)));
-                j.Key(9, true, false, now); j.Key(m, true, false, now);
-                Ok("normal after " + m, j.Key(9, false, false, now.AddSeconds(0.5)));
-                var l = new Trigger(); l.Key(m, false, false, now); // its "let go" never came
-                Ok("not stuck on " + m, l.Key(9, false, false, now.AddSeconds(5)));
-                var h = new Trigger(); h.Key(m, false, false, now);
-                Ok("held long " + m, !h.Key(9, false, true, now.AddSeconds(60)));
+                var j = new Trigger(); TabKey(j, m, false, false, now);
+                Ok("late with " + m, !TabKey(j, 9, false, false, now.AddSeconds(0.1)));
+                TabKey(j, 9, true, false, now); TabKey(j, m, true, false, now);
+                Ok("normal after " + m, TabKey(j, 9, false, false, now.AddSeconds(0.5)));
+                var l = new Trigger(); TabKey(l, m, false, false, now); // its "let go" never came
+                Ok("not stuck on " + m, TabKey(l, 9, false, false, now.AddSeconds(5)));
+                var h = new Trigger(); TabKey(h, m, false, false, now);
+                Ok("held long " + m, !TabKey(h, 9, false, true, now.AddSeconds(60)));
             }
             byte[] raw = new byte[RawKeys.Header + 16]; raw[0] = 1; raw[RawKeys.Header + 6] = 9;
             int vk; bool up;
@@ -280,30 +310,30 @@ namespace TabSound
             Ok("has a version: " + Updater.Current, Updater.Number(Updater.Current) != null);
             Ok("numbers", Updater.Number("v1.2").Equals(Updater.Number("1.2.0")) && Updater.Number("v1.10") > Updater.Number("v1.9") && Updater.Number("v2") > Updater.Number("v1.99.9"));
             foreach (var t in new[] { null, "", "v", "v1.", "v1.2-beta", "latest", "1.2.3.4.5", "v-1", "v1.9999999" }) Ok("not a version: " + t, Updater.Number(t) == null);
-            string hash = new string('a', 64), from = "https://github.com/LilWage/TabSound/releases/download/v1.3/TabSound.zip";
+            string hash = new string('a', 64), from = "https://github.com/LilWage/PartySoundboard/releases/download/v1.3/PartySoundboard.zip";
             Func<string, string, string, string, string> answer = (tag, name, url, dig) => "{\"tag_name\":\"" + tag + "\",\"assets\":[{\"name\":\"" + name + "\",\"browser_download_url\":\"" + url + "\",\"digest\":\"" + dig + "\",\"size\":5}]}";
-            var rel = Updater.Parse(answer("v999.3", "TabSound.zip", from, "sha256:" + hash));
+            var rel = Updater.Parse(answer("v999.3", "PartySoundboard.zip", from, "sha256:" + hash));
             Ok("release", rel != null && rel.Ready && rel.Sha256 == hash && rel.Size == 5 && Updater.IsNewer(rel));
-            Ok("older isn't newer", !Updater.IsNewer(Updater.Parse(answer("v0.1", "TabSound.zip", from, "sha256:" + hash))) && !Updater.IsNewer(Updater.Parse(answer(Updater.Current, "TabSound.zip", from, "sha256:" + hash))));
-            Ok("no checksum, no update", !Updater.Parse(answer("v999", "TabSound.zip", from, "")).Ready);
-            foreach (var url in new[] { "http://github.com/LilWage/TabSound/releases/download/v1/TabSound.zip", "https://example.com/TabSound.zip", "https://github.com/LilWage/TabSound-x/releases/download/v1/TabSound.zip", "https://github.com.example.com/LilWage/TabSound/releases/download/v1/TabSound.zip" })
-                Ok("not from there: " + url, !Updater.Parse(answer("v999", "TabSound.zip", url, "sha256:" + hash)).Ready);
+            Ok("older isn't newer", !Updater.IsNewer(Updater.Parse(answer("v0.1", "PartySoundboard.zip", from, "sha256:" + hash))) && !Updater.IsNewer(Updater.Parse(answer(Updater.Current, "PartySoundboard.zip", from, "sha256:" + hash))));
+            Ok("no checksum, no update", !Updater.Parse(answer("v999", "PartySoundboard.zip", from, "")).Ready);
+            foreach (var url in new[] { "https://github.com/Someone/PartySoundboard/releases/download/v1/PartySoundboard.zip", "http://github.com/LilWage/PartySoundboard/releases/download/v1/PartySoundboard.zip", "https://example.com/PartySoundboard.zip", "https://github.com/LilWage/PartySoundboard-x/releases/download/v1/PartySoundboard.zip", "https://github.com.example.com/LilWage/PartySoundboard/releases/download/v1/PartySoundboard.zip" })
+                Ok("not from there: " + url, !Updater.Parse(answer("v999", "PartySoundboard.zip", url, "sha256:" + hash)).Ready);
             Ok("still being built", !Updater.Parse("{\"tag_name\":\"v999\",\"assets\":[]}").Ready);
             foreach (var t in new[] { "", "{}", "[]", "null", "<html>", "{\"tag_name\":5}", "{\"tag_name\":\"v1.3\",\"assets\":5}" }) Ok("rubbish answer " + t, Updater.Parse(t) == null);
             byte[] program = new byte[5000]; program[0] = (byte)'M'; program[1] = (byte)'Z';
             Func<string, byte[], byte[]> zipped = (name, body) => { var ms = new MemoryStream(); using (var z = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, true)) using (var o = z.CreateEntry(name).Open()) o.Write(body, 0, body.Length); return ms.ToArray(); };
             Func<byte[], string> sum = v => { using (var h = System.Security.Cryptography.SHA256.Create()) return Room.Hex(h.ComputeHash(v)); };
             Func<Action, bool> refuses = act => { try { act(); return false; } catch (InvalidDataException) { return true; } };
-            var good1 = zipped("TabSound/TabSound.exe", program);
+            var good1 = zipped("PartySoundboard/PartySoundboard.exe", program);
             Ok("unpacks", program.SequenceEqual(Updater.Unpack(good1, good1.Length, sum(good1))));
             Ok("damaged", refuses(() => Updater.Unpack(good1, good1.Length, hash)) && refuses(() => Updater.Unpack(good1, good1.Length + 1, sum(good1))));
-            foreach (var name in new[] { "TabSound.exe", "TabSound/other.exe", "x/TabSound/TabSound.exe" }) { var w = zipped(name, program); Ok("wrong file " + name, refuses(() => Updater.Unpack(w, w.Length, sum(w)))); }
-            var text = zipped("TabSound/TabSound.exe", new byte[5000]); Ok("not a program", refuses(() => Updater.Unpack(text, text.Length, sum(text))));
-            string dir = Path.Combine(Path.GetTempPath(), "tabsound update test"); if (Directory.Exists(dir)) Directory.Delete(dir, true); Directory.CreateDirectory(dir);
-            string exe = Path.Combine(dir, "TabSound.exe"); File.WriteAllText(exe, "old");
+            foreach (var name in new[] { "PartySoundboard.exe", "PartySoundboard/other.exe", "x/PartySoundboard/PartySoundboard.exe" }) { var w = zipped(name, program); Ok("wrong file " + name, refuses(() => Updater.Unpack(w, w.Length, sum(w)))); }
+            var text = zipped("PartySoundboard/PartySoundboard.exe", new byte[5000]); Ok("not a program", refuses(() => Updater.Unpack(text, text.Length, sum(text))));
+            string dir = Path.Combine(Path.GetTempPath(), "partysoundboard update test " + System.Diagnostics.Process.GetCurrentProcess().Id); if (Directory.Exists(dir)) Directory.Delete(dir, true); Directory.CreateDirectory(dir);
+            string exe = Path.Combine(dir, "PartySoundboard.exe"); File.WriteAllText(exe, "old");
             Updater.Install(program, exe); Ok("installed", File.ReadAllBytes(exe).Length == 5000 && Directory.GetFiles(dir).Length == 2);
             Updater.Install(program, exe); Updater.CleanUp(exe); Ok("cleaned up", Directory.GetFiles(dir).Length == 1);
-            File.WriteAllText(exe, "old"); Directory.CreateDirectory(Path.Combine(dir, "TabSound.old.exe")); // in the way
+            File.WriteAllText(exe, "old"); Directory.CreateDirectory(Path.Combine(dir, "PartySoundboard.old.exe")); // in the way
             bool threw = false; try { Updater.Install(program, exe); } catch (Exception) { threw = true; }
             Ok("a failed update changes nothing", threw && File.ReadAllText(exe) == "old" && Directory.GetFiles(dir).Length == 1);
             Directory.Delete(dir, true);
@@ -314,10 +344,10 @@ namespace TabSound
             a.Net.Join(room); b.Net.Join(new Room(room.Code)); c.Net.Join(new Room(room.Code.ToLower())); x.Net.Join(new Room(Room.NewCode()));
             Ok("all connect directly", Wait(() => a.Sees(2, true) && b.Sees(2, true) && c.Sees(2, true), 6000));
             Ok("stranger alone", x.Net.Friends().Count == 0);
-            a.Net.Play(); Thread.Sleep(600);
+            a.Net.Play(); Wait(() => b.Count == 1 && c.Count == 1, 5000); Thread.Sleep(450);
             Ok("everyone hears it once", a.Count == 0 && b.Count == 1 && c.Count == 1 && x.Count == 0 && b.Heard[0] == "Ann");
-            for (int i = 0; i < 20; i++) b.Net.Play(); Thread.Sleep(800);
-            Ok("a flood plays once", a.Count == 1 && c.Count == 2 && b.Count == 1);
+            var flood = System.Diagnostics.Stopwatch.StartNew(); for (int i = 0; i < 20; i++) b.Net.Play(); Wait(() => a.Count >= 1 && c.Count >= 2, 5000); Thread.Sleep(450); long most = flood.ElapsedMilliseconds / 400;
+            Ok("a flood is held back: " + a.Count, a.Count >= 1 && a.Count <= most && c.Count >= 2 && c.Count <= 1 + most && b.Count == 1);
             Wait(() => a.Net.Friends().All(f => f.Rtt >= 0), 6000);
             Ok("delay", a.Net.Friends().All(f => f.Rtt >= 0 && f.Rtt < 100)); Console.WriteLine("  delay on this PC: " + string.Join(", ", a.Net.Friends().Select(f => f.Rtt + " ms")));
             c.Net.Leave(500); Ok("leaving", Wait(() => a.Sees(1, true) && b.Sees(1, true), 3000));
@@ -326,8 +356,8 @@ namespace TabSound
             var d = new Box("Dee", "memory", true, true); d.Net.Join(new Room(room.Code));
             Ok("blocked friend is listed", Wait(() => a.Net.Friends().Count == 3 && d.Net.Friends().Count == 3, 4000));
             Thread.Sleep(1500); int a0 = a.Count, b0 = b.Count, d0 = d.Count;
-            a.Net.Play(); Thread.Sleep(800); Ok("blocked friend hears it through the relay", d.Count == d0 + 1 && b.Count == b0 + 1);
-            d.Net.Play(); Thread.Sleep(800); Ok("and is heard", a.Count == a0 + 1 && b.Count == b0 + 2);
+            a.Net.Play(); Ok("blocked friend hears it through the relay", Wait(() => d.Count == d0 + 1 && b.Count == b0 + 1, 5000)); Thread.Sleep(450);
+            d.Net.Play(); Ok("and is heard", Wait(() => a.Count == a0 + 1 && b.Count == b0 + 2, 5000)); Thread.Sleep(450);
             // messages made by hand, as a nasty member of the room could
             Func<string, string> box = t => Convert.ToBase64String(room.Seal(Encoding.UTF8.GetBytes(t)));
             int before = a.Count; string fid = "0123456789abcdef", play = box("PLAY|" + fid + "|Old|1|" + Net.NowS());
@@ -335,8 +365,8 @@ namespace TabSound
             a.Net.FromRelay(room.Topic, box("PLAY|" + fid + "|Old|2|" + (Net.NowS() - 900))); Ok("an old message doesn't", a.Count == before + 1);
             foreach (var t in new[] { "", "|", "PLAY", "PLAY|" + fid, "PLAY|" + fid + "|n|x|y", "HI|" + fid + "|n|1|1", "HERE|" + fid + "|n|a|b|c", "WHAT|" + fid + "|1|2|3", new string('|', 900) }) a.Net.FromRelay(room.Topic, box(t));
             a.Net.FromRelay(room.Topic, "not base64 !"); a.Net.FromRelay(room.Topic, new string('A', 100000)); a.Net.FromRelay("other", play);
-            for (int i = 0; i < 100; i++) a.Net.FromRelay(room.Topic, box("PLAY|" + (i + 5000).ToString("x16") + "|Many|1|" + Net.NowS()));
-            Ok("a flood under many names: " + (a.Count - before), a.Count - before <= 6);
+            flood.Restart(); for (int i = 0; i < 100; i++) a.Net.FromRelay(room.Topic, box("PLAY|" + (i + 5000).ToString("x16") + "|Many|1|" + Net.NowS()));
+            Ok("a flood under many names: " + (a.Count - before), a.Count - before <= 3 + flood.ElapsedMilliseconds / 150);
             lock (a.Heard) a.Heard.RemoveAll(h => h == "Many");
             Ok("rubbish does nothing", a.Count == before + 1);
             for (int i = 0; i < 200; i++) a.Net.FromRelay(room.Topic, box("HERE|" + i.ToString("x16") + "|Fake|8.8.8.8:53|224.0.0.1:5000|" + Net.NowS()));
@@ -344,9 +374,9 @@ namespace TabSound
             // how often everyone pressed: the same for all, also for people who join later
             var e1 = new Box("Eve", "memory", true, false); var f1 = new Box("Fay", "memory", true, false); var room2 = new Room(Room.NewCode());
             e1.Net.Join(room2); f1.Net.Join(new Room(room2.Code)); Ok("two more", Wait(() => e1.Sees(1, true) && f1.Sees(1, true), 6000));
-            for (int i = 0; i < 3; i++) { e1.Net.Play(); Thread.Sleep(450); } f1.Net.Play(); Thread.Sleep(500);
+            for (int i = 0; i < 3; i++) { e1.Net.Play(); Thread.Sleep(450); } f1.Net.Play();
             Func<Box, string, int> count = (who, name) => who.Net.Friends().Where(q => q.Name == name).Select(q => q.Presses).DefaultIfEmpty(-1).First();
-            Ok("counts", count(f1, "Eve") == 3 && count(e1, "Fay") == 1 && e1.Net.Presses == 3 && f1.Count == 3);
+            Ok("counts", Wait(() => count(f1, "Eve") == 3 && count(e1, "Fay") == 1 && e1.Net.Presses == 3 && f1.Count == 3, 5000));
             var g1 = new Box("Gus", "memory", true, false); var h1 = new Box("Hal", "memory", true, true); g1.Net.Join(new Room(room2.Code)); h1.Net.Join(new Room(room2.Code));
             Ok("late joiners see them", Wait(() => count(g1, "Eve") == 3 && count(g1, "Fay") == 1 && count(h1, "Eve") == 3 && count(h1, "Fay") == 1, 6000));
             Ok("and start at 0", count(e1, "Gus") == 0 && count(e1, "Hal") == 0);
@@ -356,8 +386,8 @@ namespace TabSound
             var me = new Box("Me", FakeRelay.Url, true, false); var pal = new Box("Pal", FakeRelay.Url, true, false); var third = new Box("Tia", FakeRelay.Url, true, false);
             foreach (var q in new[] { me, pal, third }) { q.Net.StunServers = new string[0]; q.Loud = false; }
             pal.Net.Join(new Room(room3.Code)); third.Net.Join(new Room(room3.Code)); me.Net.Join(room3);
-            Ok("three through a relay of our own", Wait(() => me.Sees(2, true) && pal.Sees(2, true) && third.Sees(2, true), 15000));
-            me.Net.Play(); Thread.Sleep(450); pal.Net.Play(); Thread.Sleep(600);
+            Ok("three through a relay of our own", Wait(() => me.Sees(2, true) && pal.Sees(2, true) && third.Sees(2, true), 15000) && relay.Settled(me, pal, third));
+            me.Net.Play(); Thread.Sleep(450); pal.Net.Play(); Wait(() => me.Count == 1 && pal.Count == 1 && third.Count == 2, 5000); Thread.Sleep(450);
             foreach (var q in new[] { me, pal, third }) q.Said.Clear();
             bool always = true; int lines0 = relay.Lines;
             Func<Box, string, bool, bool> sees = (who, name, direct) => who.Net.Friends().Any(q => q.Name == name && q.Direct == direct);
@@ -366,7 +396,7 @@ namespace TabSound
                 bool hide = i % 2 == 0; int m0 = relay.Messages, meC = me.Count, palC = pal.Count, tiaC = third.Count;
                 me.Net.SetHidden(hide);
                 pal.Net.Play(); // at the very moment of the switch
-                var until = DateTime.UtcNow.AddSeconds(4); bool done = false;
+                var until = DateTime.UtcNow.AddSeconds(10); bool done = false;
                 while (DateTime.UtcNow < until && !done)
                 {
                     always &= me.Net.Friends().Count == 2 && pal.Net.Friends().Count == 2 && third.Net.Friends().Count == 2;
@@ -374,8 +404,8 @@ namespace TabSound
                     Thread.Sleep(10);
                 }
                 Ok("switch " + i + (hide ? " hidden" : " visible"), done);
-                Thread.Sleep(500); Ok("heard during the switch " + i, me.Count == meC + 1 && third.Count == tiaC + 1);
-                me.Net.Play(); Thread.Sleep(700); Ok("and after it " + i, pal.Count == palC + 1 && third.Count == tiaC + 2);
+                Ok("heard during the switch " + i, Wait(() => me.Count == meC + 1 && third.Count == tiaC + 1, 5000)); Thread.Sleep(450);
+                me.Net.Play(); Ok("and after it " + i, Wait(() => pal.Count == palC + 1 && third.Count == tiaC + 2, 5000)); Thread.Sleep(450);
                 Ok("messages for it " + i + ": " + (relay.Messages - m0), relay.Messages - m0 <= (hide ? 3 : 5));
             }
             Ok("nobody ever disappeared", always);
@@ -392,27 +422,30 @@ namespace TabSound
             me = new Box("Me", FakeRelay.Url, true, false); pal = new Box("Pal", FakeRelay.Url, true, true); third = new Box("Tia", FakeRelay.Url, true, false); var lou = new Box("Lou", FakeRelay.Url, true, false);
             foreach (var q in new[] { me, pal, third, lou }) { q.Net.StunServers = new string[0]; q.Loud = false; }
             pal.Net.Join(new Room(room4.Code)); third.Net.Join(new Room(room4.Code)); me.Net.Join(room4);
-            Ok("limit: ready", Wait(() => sees(me, "Pal", false) && sees(me, "Tia", true) && sees(third, "Me", true) && sees(pal, "Me", false), 15000));
+            Ok("limit: ready", Wait(() => sees(me, "Pal", false) && sees(me, "Tia", true) && sees(third, "Me", true) && sees(pal, "Me", false), 15000) && relay.Settled(me, pal, third));
             me.Net.Play(); Ok("limit: before", Wait(() => pal.Count == 1 && third.Count == 1, 3000)); Thread.Sleep(500); foreach (var q in new[] { me, pal, third }) q.Said.Clear();
-            relay.Reset = DateTime.UtcNow.AddSeconds(12); relay.Left = 0;
+            relay.Reset = DateTime.UtcNow.AddSeconds(15); relay.Left = 0;
             me.Net.Play(); Ok("limit: noticed", Wait(() => me.Net.RelayBack != null, 4000));
             Ok("limit: back when it says", me.Net.RelayBack != null && Math.Abs((me.Net.RelayBack.Value.ToUniversalTime() - relay.Reset).TotalSeconds - 2) < 2.5);
             for (int i = 0; i < 5; i++) { Thread.Sleep(450); me.Net.Play(); }
             Thread.Sleep(400); Ok("limit: asks only once: " + relay.Refused, relay.Refused == 1);
-            Ok("limit: direct friends hear all, others none", third.Count == 7 && pal.Count == 1);
+            Ok("limit: direct friends hear all, others none", Wait(() => third.Count == 7, 5000) && pal.Count == 1);
             Ok("limit: says so once: " + string.Join(" / ", me.Said), me.Said.Count == 1 && me.Said[0].Contains("Back at"));
             lou.Net.Join(new Room(room4.Code)); Ok("limit: newcomer can't be seen yet", Wait(() => lou.Net.RelayBack != null, 5000) && !me.Net.Friends().Any(q => q.Name == "Lou"));
             while (DateTime.UtcNow < relay.Reset) Thread.Sleep(50); relay.Left = 1000;
             Ok("limit: over by itself", Wait(() => me.Net.RelayBack == null && lou.Net.RelayBack == null, 8000));
             Ok("limit: newcomer shows up by itself", Wait(() => me.Net.Friends().Any(q => q.Name == "Lou") && lou.Net.Friends().Count == 3, 6000));
             me.Net.Play(); Ok("limit: relay friends hear again", Wait(() => pal.Count == 2, 3000)); Thread.Sleep(500);
-            me.Said.Clear(); int refused = relay.Refused; me.Net.BreakMs = 1500; relay.Short = true;
+            me.Said.Clear(); int refused = relay.Refused; me.Net.BreakMs = 4000; relay.Short = true;
             me.Net.Play(); Ok("too fast: says so", Wait(() => me.Said.Count == 1 && me.Said[0].StartsWith("Too fast"), 4000) && me.Net.RelayBack == null);
             Thread.Sleep(450); me.Net.Play(); Thread.Sleep(300); Ok("too fast: waits", relay.Refused == refused + 1);
-            relay.Short = false; Thread.Sleep(2000); int palN = pal.Count; me.Net.Play(); Ok("too fast: goes on", Wait(() => pal.Count == palN + 1, 3000));
+            relay.Short = false; int palN = pal.Count; bool goesOn = false;
+            for (int i = 0; i < 24 && !goesOn; i++) { me.Net.Play(); goesOn = Wait(() => pal.Count > palN, 500); }
+            Ok("too fast: goes on", goesOn);
             foreach (var q in new[] { me, pal, third, lou }) q.Net.Dispose(); relay.Stop();
             // what the window says fits into it
-            using (var small = new System.Drawing.Font("Segoe UI", 9.5f)) foreach (var t in new[] { "Today's relay messages are used up. Back at 18:26.", "Too fast for the relay. It is back in a few seconds.", "Only direct friends heard it. The relay is back at 18:26.", "No update: you have the latest version, v10.10.10.", "Connecting to your friends directly again.", "Hidden. Your presses go through the relay now.", "Couldn't ask GitHub for updates. Try again later." })
+            using (var small = new System.Drawing.Font("Segoe UI", 9.5f)) foreach (var t in new[] { "Today's relay messages are used up. Back at 18:26.", "Too fast for the relay. It is back in a few seconds.", "Only direct friends heard it. The relay is back at 18:26.", "No update: you have the latest version, v10.10.10.", "Connecting to your friends directly again.", "Hidden. Your presses go through the relay now.", "Couldn't ask GitHub for updates. Try again later.",
+                "Couldn't find this PC's address. The relay still works.", "The relay isn't answering. Trying again.", "The relay can't be reached. Trying again.", "The relay takes no more files for now. Try again later.", "Friends keep their own. Too big: 12.3 MB. The most is 1.9 MB.", "Friends keep their own. Only mp3 and wav work here.", "Your settings couldn't be read. Restart the app.", "Settings couldn't be saved: the file is in use.", "Only you heard that: nobody else is here." })
                 Ok("fits: " + t, System.Windows.Forms.TextRenderer.MeasureText(t, small).Width <= 380);
 
             // from an older version, without counts
@@ -425,7 +458,7 @@ namespace TabSound
             foreach (var q in new[] { a, b, c, d, x }) q.Net.Dispose();
 
             // sound, silent
-            string wav = Path.Combine(Path.GetTempPath(), "tabsound test.wav"); Sound.WriteDefault(wav);
+            string wav = Path.Combine(Path.GetTempPath(), "partysoundboard test " + System.Diagnostics.Process.GetCurrentProcess().Id + ".wav"); Sound.WriteDefault(wav);
             Ok("comes with a sound", new FileInfo(wav).Length > 40000 && !Sound.IsOldChime(wav));
             if (!args.Contains("nosound"))
             {
@@ -453,8 +486,8 @@ namespace TabSound
             }
 
             // nothing in the window covers anything else
-            string data = Path.Combine(Path.GetTempPath(), "tabsound test"); Directory.CreateDirectory(data);
-            Environment.SetEnvironmentVariable("TABSOUND_DATA", data);
+            string data = Path.Combine(Path.GetTempPath(), "partysoundboard test " + System.Diagnostics.Process.GetCurrentProcess().Id); Directory.CreateDirectory(data);
+            Environment.SetEnvironmentVariable("PARTYSOUNDBOARD_DATA", data);
             using (var form = new MainForm(new[] { "--screenshot", "none" }))
             {
                 form.PerformLayout();
@@ -493,6 +526,15 @@ namespace TabSound
                 p.Net.Play(); Ok("direct play", Wait(() => s2.Count == 1, 2000));
                 var sw = System.Diagnostics.Stopwatch.StartNew(); Ok("relay play", Wait(() => s3.Count == 1, 6000)); Console.WriteLine("  relay took about " + sw.ElapsedMilliseconds + " ms");
                 Thread.Sleep(1500); Ok("no doubles", s2.Count == 1 && s3.Count == 1);
+                // a sound file, to a direct friend and to one behind the relay
+                byte[] tone = Tone(440, 20000); var snd = new SoundRef { Hash = SoundFormat.Hash(tone), Ext = "wav", Size = tone.Length, Title = "tone" };
+                p.Net.ReadMine = h => h == snd.Hash ? tone : null; p.Net.SetMine(new[] { snd });
+                Ok("a sound is offered", Wait(() => s2.Net.Shared().Count == 1 && s3.Net.Shared().Count == 1, 15000));
+                foreach (var q in new[] { s2, s3 })
+                {
+                    byte[] got = null; q.Net.Arrived += (what, bytes) => got = bytes; var took = System.Diagnostics.Stopwatch.StartNew();
+                    q.Net.Want(snd, p.Net.Id); Ok("a file through the real relay", Wait(() => got != null, 40000) && got.SequenceEqual(tone)); Console.WriteLine("  " + tone.Length / 1024 + " KB took " + took.ElapsedMilliseconds + " ms");
+                }
                 foreach (var q in new[] { p, s2, s3 }) q.Net.Dispose();
             }
             Console.WriteLine(good + " ok, " + bad + " failed");

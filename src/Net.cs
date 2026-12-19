@@ -1,0 +1,934 @@
+// PartySoundboard (called TabSound before v2): press a key and the same sound plays on every friend's PC, peer to peer.
+// Friends meet in a room through a short code. The PCs then talk to each other directly over UDP; a public relay
+// (ntfy.sh) only introduces them, and carries presses and sound files for anyone a router blocks.
+// Everything on the relay is encrypted with a key made from the room code.
+// Names like "tabsound" and "TS1" inside messages stay as they were, so older versions can join the same room.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+// Windows' own libraries come from the Windows folder only, never from the folder this program is in.
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+
+namespace PartySoundboard
+{
+    /// The room: its code, the relay topic its members meet on, and the keys for everything sent.
+    public class Room
+    {
+        const string Alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // no 0/O, 1/I/L: easy to read out
+        public readonly string Code;
+        public readonly string Topic;
+        readonly byte[] encKey;
+        readonly byte[] macKey;
+
+        public Room(string code)
+        {
+            Code = Normalize(code);
+            if (Code == null) throw new ArgumentException("not a room code");
+            using (var kdf = new Rfc2898DeriveBytes(Code.Replace("-", ""), Encoding.UTF8.GetBytes("tabsound room v1"), 100000))
+            {
+                // the topic is as slow to compute as the keys, so the relay can't guess codes from it
+                byte[] k = kdf.GetBytes(80);
+                encKey = k.Take(32).ToArray();
+                macKey = k.Skip(32).Take(32).ToArray();
+                Topic = "tabsound_" + Hex(k.Skip(64).ToArray());
+            }
+        }
+
+        public static string NewCode()
+        {
+            var sb = new StringBuilder();
+            while (sb.Length < 12)
+            {
+                byte b = Net.RandomBytes(1)[0];
+                if (b < 248) sb.Append(Alphabet[b % Alphabet.Length]); // 248 = 8 x 31: every letter equally likely
+            }
+            return Normalize(sb.ToString());
+        }
+
+        /// "k7q2 m9xd 4ptw" becomes "K7Q2-M9XD-4PTW"; null if it can't be a code.
+        public static string Normalize(string s)
+        {
+            if (s == null) return null;
+            var sb = new StringBuilder();
+            foreach (char c in s.ToUpperInvariant())
+            {
+                if (Alphabet.IndexOf(c) >= 0) sb.Append(c);
+                else if (char.IsLetterOrDigit(c)) return null;
+            }
+            if (sb.Length != 12) return null;
+            string t = sb.ToString();
+            return t.Substring(0, 4) + "-" + t.Substring(4, 4) + "-" + t.Substring(8, 4);
+        }
+
+        public byte[] Seal(byte[] plain)
+        {
+            using (var aes = Aes.Create())
+            {
+                aes.Key = encKey;
+                aes.GenerateIV();
+                aes.Mode = CipherMode.CBC;
+                aes.Padding = PaddingMode.PKCS7;
+                byte[] ct;
+                using (var e = aes.CreateEncryptor()) ct = e.TransformFinalBlock(plain, 0, plain.Length);
+                byte[] body = Concat(aes.IV, ct);
+                return Concat(body, Mac(body));
+            }
+        }
+
+        /// The message, or null if it wasn't sealed with this room's key or was changed on the way.
+        public byte[] Open(byte[] box)
+        {
+            if (box == null || box.Length < 48) return null;
+            int n = box.Length - 16;
+            byte[] body = new byte[n];
+            Buffer.BlockCopy(box, 0, body, 0, n);
+            byte[] mac = Mac(body);
+            int diff = 0;
+            for (int i = 0; i < 16; i++) diff |= mac[i] ^ box[n + i];
+            if (diff != 0) return null;
+            using (var aes = Aes.Create())
+            {
+                aes.Key = encKey;
+                byte[] iv = new byte[16];
+                Buffer.BlockCopy(body, 0, iv, 0, 16);
+                aes.IV = iv;
+                aes.Mode = CipherMode.CBC;
+                aes.Padding = PaddingMode.PKCS7;
+                try { using (var d = aes.CreateDecryptor()) return d.TransformFinalBlock(body, 16, n - 16); }
+                catch (CryptographicException) { return null; }
+            }
+        }
+
+        byte[] Mac(byte[] data)
+        {
+            using (var h = new HMACSHA256(macKey)) return h.ComputeHash(data).Take(16).ToArray();
+        }
+
+        static byte[] Concat(byte[] a, byte[] b)
+        {
+            var r = new byte[a.Length + b.Length];
+            Buffer.BlockCopy(a, 0, r, 0, a.Length);
+            Buffer.BlockCopy(b, 0, r, a.Length, b.Length);
+            return r;
+        }
+
+        public static string Hex(byte[] b)
+        {
+            var sb = new StringBuilder();
+            foreach (byte x in b) sb.Append(x.ToString("x2"));
+            return sb.ToString();
+        }
+    }
+
+    /// Asks a public STUN server which internet address and port this PC's router shows to the world.
+    public static class Stun
+    {
+        static readonly byte[] Cookie = { 0x21, 0x12, 0xA4, 0x42 };
+
+        public static byte[] Request(byte[] tx)
+        {
+            byte[] r = new byte[20];
+            r[1] = 1; // binding request
+            Buffer.BlockCopy(Cookie, 0, r, 4, 4);
+            Buffer.BlockCopy(tx, 0, r, 8, 12);
+            return r;
+        }
+
+        public static bool IsResponse(byte[] d)
+        {
+            return d.Length >= 20 && d[0] == 0x01 && d[1] == 0x01 && d[4] == Cookie[0] && d[5] == Cookie[1] && d[6] == Cookie[2] && d[7] == Cookie[3];
+        }
+
+        public static IPEndPoint Parse(byte[] d, byte[] tx)
+        {
+            if (!IsResponse(d)) return null;
+            if (tx != null) for (int i = 0; i < 12; i++) if (d[8 + i] != tx[i]) return null;
+            int len = (d[2] << 8) | d[3];
+            int at = 20, end = Math.Min(d.Length, 20 + len);
+            IPEndPoint plain = null;
+            while (at + 4 <= end)
+            {
+                int type = (d[at] << 8) | d[at + 1], alen = (d[at + 2] << 8) | d[at + 3];
+                int v = at + 4;
+                if (v + alen > end) break;
+                if ((type == 0x0020 || type == 0x0001) && alen >= 8 && d[v + 1] == 0x01)
+                {
+                    int port = (d[v + 2] << 8) | d[v + 3];
+                    byte[] ip = { d[v + 4], d[v + 5], d[v + 6], d[v + 7] };
+                    if (type == 0x0020)
+                    {
+                        port ^= 0x2112;
+                        for (int i = 0; i < 4; i++) ip[i] ^= Cookie[i];
+                        return new IPEndPoint(new IPAddress(ip), port);
+                    }
+                    plain = new IPEndPoint(new IPAddress(ip), port);
+                }
+                at = v + ((alen + 3) & ~3);
+            }
+            return plain;
+        }
+    }
+
+    /// In-memory stand-in for the relay, for tests.
+    public static class MemoryRelay
+    {
+        static readonly object gate = new object();
+        static readonly List<Net> subs = new List<Net>();
+        public static void Subscribe(Net n) { lock (gate) subs.Add(n); }
+        public static void Unsubscribe(Net n) { lock (gate) subs.Remove(n); }
+        static readonly Dictionary<string, byte[]> files = new Dictionary<string, byte[]>();
+        static int next;
+        public static string Upload(byte[] box) { lock (gate) { string u = "memory/file/f" + ++next + ".bin"; files[u] = box; return u; } }
+        public static byte[] Download(string url) { lock (gate) return files[url]; }
+
+        public static void Publish(string topic, string payload, string file = null)
+        {
+            Net[] all;
+            lock (gate) all = subs.ToArray();
+            foreach (var n in all)
+            {
+                var nn = n;
+                ThreadPool.QueueUserWorkItem(_ => nn.FromRelay(topic, payload, file));
+            }
+        }
+    }
+
+    public class Peer
+    {
+        public string Id, Name = "Friend";
+        public IPEndPoint Pub, Lan, Direct;
+        public DateTime LastUdp = DateTime.MinValue, LastRelay = DateTime.MinValue;
+        public long LastHiMs = -100000, TheirMs, TheirMsAt;
+        public int Rtt = -1, Presses;
+        public SoundRef[] Sounds = new SoundRef[0]; // what they have on their keys
+        public DateTime LastPlay = DateTime.MinValue, TryingSince = DateTime.UtcNow;
+    }
+
+    public class FriendInfo
+    {
+        public string Name;
+        public bool Direct;
+        public int Rtt, Presses;
+    }
+
+    /// The network side: one UDP socket for direct traffic, the relay for introductions.
+    public partial class Net : IDisposable
+    {
+        const string Agent = "PartySoundboard";
+        const int MaxFriends = 32, MaxMessage = 1024;
+        public string Id { get { return id0; } }
+        volatile string id0 = Room.Hex(RandomBytes(8));
+        readonly HashSet<string> myIds = new HashSet<string>(); // also from earlier joins
+        public string Name = "Friend";
+        public bool NoDirect;                         // "hide my address": everything goes through the relay
+        public IPAddress Bind = IPAddress.Any;        // tests: this PC only
+        public string RelayBase = "https://ntfy.sh";  // "memory" in tests
+        public string[] StunServers = { "stun.l.google.com:19302", "stun.cloudflare.com:3478", "stun1.l.google.com:19302" };
+        public event Action Changed;
+        /// Who, whether it was this PC, which sound (null: everyone's own Tab sound), and whether from an extra key.
+        public event Action<string, bool, SoundRef, bool> Played;
+        public event Action<string> Info;
+
+        int session; // goes up with every join and leave, so whatever belongs to an earlier one ends
+        bool Now(int mine) { return running && Interlocked.CompareExchange(ref session, 0, 0) == mine; }
+
+        // the relay said "too many messages": nothing is sent to it until then
+        DateTime pausedUntil = DateTime.MinValue;
+        bool pausedForDay, missedPresence;
+        public int BreakMs = 10000, AwayMs = 60000;
+
+        /// When the relay takes messages again, if today's are used up; otherwise null.
+        public DateTime? RelayBack
+        {
+            get { lock (gate) return pausedForDay && DateTime.UtcNow < pausedUntil ? (DateTime?)pausedUntil.ToLocalTime() : null; }
+        }
+
+        volatile Room room;
+        public Room Room { get { return room; } }
+        public IPEndPoint Public { get; private set; }
+        public IPEndPoint Lan { get; private set; }
+        /// How often this PC pressed it since PartySoundboard was opened. Sent along, so everyone sees the same number.
+        public int Presses { get { return seq; } }
+        public int Port { get { return Lan == null ? 0 : Lan.Port; } }
+
+        readonly object gate = new object();
+        readonly Dictionary<string, Peer> peers = new Dictionary<string, Peer>();
+        // what was played already, kept even after a friend has left: a copied message never plays again
+        readonly HashSet<string> seen = new HashSet<string>();
+        readonly Queue<string> seenOrder = new Queue<string>();
+        DateTime lastHeard = DateTime.MinValue, answersAt = DateTime.UtcNow;
+        double answers = 10;
+        bool asked;
+        readonly Dictionary<string, DateTime> gone = new Dictionary<string, DateTime>(); // who said goodbye a moment ago
+        UdpClient udp;
+        volatile bool running;
+        System.Threading.Timer timer;
+        int seq;
+        byte[] stunTx;
+        readonly ManualResetEvent stunDone = new ManualResetEvent(false);
+        readonly ManualResetEvent subReady = new ManualResetEvent(false);
+        volatile HttpWebRequest subReq;
+        DateTime lastPresence = DateTime.MinValue, lastStun = DateTime.MinValue;
+        static readonly DateTime Epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        static readonly Stopwatch Clock = Stopwatch.StartNew();
+        static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
+
+        // .NET allows two connections per server by default: listening takes one for good
+        static Net() { ServicePointManager.DefaultConnectionLimit = 20; }
+
+        public static long NowS() { return (long)(DateTime.UtcNow - Epoch).TotalSeconds; }
+        static long NowMs() { return Clock.ElapsedMilliseconds + 1; }
+
+        public static byte[] RandomBytes(int n)
+        {
+            var b = new byte[n];
+            using (var r = new RNGCryptoServiceProvider()) r.GetBytes(b);
+            return b;
+        }
+
+        public void Start()
+        {
+            if (running) return;
+            udp = new UdpClient(new IPEndPoint(Bind, 0));
+            // a "port unreachable" from a friend who just left must not break the socket
+            try { udp.Client.IOControl(-1744830452, new byte[] { 0, 0, 0, 0 }, null); } catch { }
+            Lan = new IPEndPoint(Bind.Equals(IPAddress.Any) ? LocalAddress() : Bind, ((IPEndPoint)udp.Client.LocalEndPoint).Port);
+            running = true;
+            var rx = new Thread(ReceiveLoop);
+            rx.IsBackground = true;
+            rx.Name = "udp";
+            rx.Start();
+            timer = new System.Threading.Timer(_ => Tick(), null, 500, 500);
+        }
+
+        public bool DiscoverPublic(int waitMs)
+        {
+            stunDone.Reset();
+            stunTx = RandomBytes(12);
+            byte[] req = Stun.Request(stunTx);
+            foreach (string s in StunServers)
+            {
+                try
+                {
+                    var ep = Resolve(s);
+                    if (ep != null) udp.Send(req, req.Length, ep);
+                }
+                catch { }
+            }
+            bool ok = stunDone.WaitOne(waitMs);
+            lastStun = DateTime.UtcNow;
+            return ok;
+        }
+
+        public void Join(Room r)
+        {
+            Leave(0);
+            id0 = Room.Hex(RandomBytes(8)); // a late goodbye from before can't remove us now
+            lock (gate) myIds.Add(id0);
+            room = r;
+            int mine = Interlocked.Increment(ref session);
+            subReady.Reset();
+            if (RelayBase == "memory") { MemoryRelay.Subscribe(this); subReady.Set(); }
+            else
+            {
+                var t = new Thread(() => SubscribeLoop(r, mine));
+                t.IsBackground = true;
+                t.Name = "relay";
+                t.Start();
+            }
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                FindLan();
+                if (!NoDirect && RelayBase != "memory" && (Public == null || (DateTime.UtcNow - lastStun).TotalMinutes > 10))
+                {
+                    if (!DiscoverPublic(2500)) Say("Couldn't find this PC's address. The relay still works.");
+                }
+                if (!subReady.WaitOne(8000) && Now(mine)) Say("The relay isn't answering. Trying again.");
+                if (Now(mine)) Announce("HERE");
+            });
+            Fire(Changed);
+        }
+
+        /// The address in this network: another one after moving to another Wi-Fi.
+        void FindLan()
+        {
+            if (!Bind.Equals(IPAddress.Any)) return;
+            var a = LocalAddress();
+            if (!a.Equals(IPAddress.Loopback)) Lan = new IPEndPoint(a, Port);
+        }
+
+        /// The relay was away for a while (standby, no internet): friends may have dropped us, and we them.
+        void Reappear(int mine)
+        {
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                FindLan();
+                if (!NoDirect) DiscoverPublic(2500);
+                if (Now(mine)) Announce("HERE");
+            });
+        }
+
+        /// "Hide my address", also while in a room: we stay in it, only the way we are connected changes.
+        public void SetHidden(bool hide)
+        {
+            if (NoDirect == hide) return;
+            NoDirect = hide;
+            if (room == null) return;
+            int mine = Interlocked.CompareExchange(ref session, 0, 0);
+            lock (gate) foreach (var p in peers.Values) { p.Direct = null; p.Rtt = -1; p.TryingSince = DateTime.UtcNow; }
+            Fire(Changed);
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                if (!hide && RelayBase != "memory" && (Public == null || (DateTime.UtcNow - lastStun).TotalMinutes > 10)) DiscoverPublic(2500);
+                // hidden: one message, without our address. Visible again: ask for theirs, too.
+                if (Now(mine) && NoDirect == hide) Announce(hide ? "ALSO" : "HERE");
+            });
+        }
+
+        /// Leaves the room. `waitMs` > 0 waits that long for the goodbye to be sent.
+        public void Leave(int waitMs)
+        {
+            var r = room;
+            if (r == null) return;
+            room = null;
+            Interlocked.Increment(ref session);
+            Publish("BYE|" + Id + "|" + NowS(), r, waitMs);
+            if (RelayBase == "memory") MemoryRelay.Unsubscribe(this);
+            var q = subReq;
+            if (q != null) { try { q.Abort(); } catch { } }
+            lock (gate) peers.Clear();
+            ForgetFiles();
+            Fire(Changed);
+        }
+
+        public void Dispose()
+        {
+            Leave(1500);
+            running = false;
+            if (timer != null) timer.Dispose();
+            if (udp != null) udp.Close();
+        }
+
+        /// Plays here at once, and on every friend's PC.
+        public void Play(SoundRef sound = null, bool extra = false)
+        {
+            var h = Played;
+            if (h != null) h(Name, true, sound, extra);
+            var r = room;
+            if (r == null) return;
+            int s = Interlocked.Increment(ref seq);
+            // older versions play their own sound for PLAY, and don't know SND
+            string msg = (extra ? "SND|" : "PLAY|") + Id + "|" + Clean(Name) + "|" + s + "|" + NowS() + (sound == null ? "" : "|" + sound.Pack());
+            bool relay = false;
+            foreach (var peer in Snapshot())
+            {
+                IPEndPoint ep = null;
+                bool alive;
+                lock (gate) { ep = peer.Direct; alive = ep != null && Alive(peer); }
+                if (alive && !NoDirect) { Send(msg, ep, r); Send(msg, ep, r); } // twice: a lost packet costs nothing
+                else relay = true;
+            }
+            if (relay) Publish(msg, r, 0);
+        }
+
+        public List<FriendInfo> Friends()
+        {
+            var list = new List<FriendInfo>();
+            lock (gate)
+            {
+                foreach (var p in peers.Values)
+                    list.Add(new FriendInfo { Name = p.Name, Direct = p.Direct != null && Alive(p) && !NoDirect, Rtt = p.Rtt, Presses = p.Presses });
+            }
+            return list.OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        Peer[] Snapshot() { lock (gate) return peers.Values.ToArray(); }
+
+        static bool Alive(Peer p) { return (DateTime.UtcNow - p.LastUdp).TotalSeconds < 20; }
+
+        void Tick()
+        {
+            try
+            {
+                var r = room;
+                bool over = false, again = false;
+                lock (gate)
+                {
+                    if (pausedUntil != DateTime.MinValue && DateTime.UtcNow >= pausedUntil)
+                    {
+                        over = true;
+                        again = missedPresence;
+                        pausedUntil = DateTime.MinValue;
+                        pausedForDay = missedPresence = false;
+                    }
+                }
+                if (over) Fire(Changed);
+                if (r == null || !running) return;
+                if (again) Announce("HERE"); // nobody heard that we came in
+                bool tell;
+                lock (gate)
+                {
+                    tell = mineChanged != DateTime.MinValue && (DateTime.UtcNow - mineChanged).TotalMilliseconds > 1500;
+                    if (tell) mineChanged = DateTime.MinValue;
+                    tell &= peers.Count > 0; // whoever comes later hears it then
+                }
+                // a newcomer wants to know who is here: one answer for all who came just now. Each costs a relay
+                // message, so there are ten at once and then one every 20 s, however many ask.
+                lock (gate)
+                {
+                    answers = Math.Min(10, answers + (DateTime.UtcNow - answersAt).TotalSeconds / 20);
+                    answersAt = DateTime.UtcNow;
+                    if (asked && (tell || answers >= 1))
+                    {
+                        if (!tell) answers--;
+                        asked = false;
+                        tell = true;
+                    }
+                }
+                if (tell) Announce("ALSO");
+                AskForFiles();
+                bool anyRelay = false, changed = false;
+                foreach (var peer in Snapshot())
+                {
+                    bool alive;
+                    lock (gate)
+                    {
+                        alive = peer.Direct != null && Alive(peer);
+                        if (peer.Direct != null && !alive) { peer.Direct = null; peer.TryingSince = DateTime.UtcNow; changed = true; }
+                    }
+                    if (alive && !NoDirect)
+                    {
+                        if (NowMs() - peer.LastHiMs > 4000) SendHi(peer, peer.Direct, r); // keeps the router's door open
+                        continue;
+                    }
+                    anyRelay = true;
+                    // (after a minute only now and then)
+                    if (!NoDirect && NowMs() - peer.LastHiMs > ((DateTime.UtcNow - peer.TryingSince).TotalSeconds < 60 ? 450 : 20000))
+                    {
+                        // both sides knock at the same time: that opens the way through most routers
+                        if (peer.Pub != null) SendHi(peer, peer.Pub, r);
+                        if (peer.Lan != null && !peer.Lan.Equals(peer.Pub)) SendHi(peer, peer.Lan, r);
+                    }
+                    if ((DateTime.UtcNow - peer.LastUdp).TotalSeconds > 60 && (DateTime.UtcNow - peer.LastRelay).TotalMinutes > 11)
+                    {
+                        lock (gate) peers.Remove(peer.Id);
+                        changed = true;
+                    }
+                }
+                // friends who only hear us through the relay must know we're still here
+                if (anyRelay && (DateTime.UtcNow - lastPresence).TotalMinutes > 9) Announce("ALSO");
+                if (changed) Fire(Changed);
+            }
+            catch (Exception ex) { Say("Error: " + ex.Message); }
+        }
+
+        void ReceiveLoop()
+        {
+            while (running)
+            {
+                byte[] d;
+                var from = new IPEndPoint(IPAddress.Any, 0);
+                try { d = udp.Receive(ref from); }
+                catch (ObjectDisposedException) { return; }
+                catch (Exception) { if (!running) return; continue; }
+                try { OnDatagram(d, from); }
+                catch (Exception ex) { Say("Error: " + ex.Message); }
+            }
+        }
+
+        void OnDatagram(byte[] d, IPEndPoint from)
+        {
+            if (Stun.IsResponse(d))
+            {
+                var ep = Stun.Parse(d, stunTx);
+                if (ep != null) { Public = ep; stunDone.Set(); }
+                return;
+            }
+            var r = room;
+            if (r == null || d.Length < 4 || d.Length > MaxMessage || d[0] != 'T' || d[1] != 'S' || d[2] != '1') return;
+            byte[] box = new byte[d.Length - 3];
+            Buffer.BlockCopy(d, 3, box, 0, box.Length);
+            byte[] plain = r.Open(box);
+            if (plain != null) Handle(Encoding.UTF8.GetString(plain), from, null);
+        }
+
+        /// `file`: where the relay keeps the file that came with the message, if any.
+        public void FromRelay(string topic, string payload, string file = null)
+        {
+            var r = room;
+            if (r == null || topic != r.Topic || payload == null || payload.Length > 4 * MaxMessage) return;
+            byte[] box;
+            try { box = Convert.FromBase64String(payload.Trim()); }
+            catch { return; }
+            byte[] plain = r.Open(box);
+            if (plain != null) Handle(Encoding.UTF8.GetString(plain), null, file);
+        }
+
+        void Handle(string text, IPEndPoint from, string file)
+        {
+            string[] p = text.Split('|');
+            if (p.Length < 3 || p[1].Length != 16) return;
+            string kind = p[0], id = p[1];
+            lock (gate)
+            {
+                if (myIds.Contains(id)) return;
+                // sent before the goodbye, but overtaken by it
+                DateTime left;
+                if (gone.TryGetValue(id, out left) && (DateTime.UtcNow - left).TotalSeconds < 30) return;
+            }
+            long now = NowS();
+            var r = room;
+            if (r == null) return;
+            // hidden: a friend who doesn't know yet may still play directly for a moment, but gets no answer
+            if (from != null && NoDirect && kind != "PLAY" && kind != "SND") return;
+            if (kind == "HERE" || kind == "ALSO")
+            {
+                if (p.Length < 6 || from != null || !Fresh(p[5], now)) return; // these only come through the relay
+                var peer = Get(id);
+                if (peer == null) return;
+                lock (gate)
+                {
+                    peer.Name = Clean(p[2]);
+                    var pub = Allowed(ParseEp(p[3]));
+                    var lan = Allowed(ParseEp(p[4]));
+                    if (pub == null && lan == null) { peer.Direct = null; peer.Rtt = -1; } // hides its address
+                    else if (!Equals(pub, peer.Pub) || !Equals(lan, peer.Lan)) peer.TryingSince = DateTime.UtcNow;
+                    peer.Pub = pub;
+                    peer.Lan = lan;
+                    if (p.Length > 6) Count(peer, p[6]); // (older versions don't send these)
+                    if (p.Length > 7) peer.Sounds = SoundRef.ParseAll(p[7]);
+                    peer.LastRelay = DateTime.UtcNow;
+                }
+                if (kind == "HERE") lock (gate) asked = true; // a newcomer: Tick tells them about us
+                Fire(Changed);
+            }
+            else if (kind == "BYE")
+            {
+                if (!Fresh(p[2], now)) return;
+                lock (gate)
+                {
+                    peers.Remove(id);
+                    if (gone.Count > 200) gone.Clear();
+                    gone[id] = DateTime.UtcNow;
+                }
+                Fire(Changed);
+            }
+            else if (kind == "HI")
+            {
+                if (p.Length < 5 || from == null) return;
+                var peer = Get(id);
+                if (peer == null) return;
+                long theirs, echo;
+                long.TryParse(p[3], out theirs);
+                long.TryParse(p[4], out echo);
+                bool was, reply;
+                lock (gate)
+                {
+                    if (theirs < peer.TheirMs) return; // an old one, sent again by someone
+                    was = peer.Direct != null && Alive(peer);
+                    peer.Name = Clean(p[2]);
+                    peer.Direct = from;
+                    peer.LastUdp = DateTime.UtcNow;
+                    peer.TheirMs = theirs;
+                    peer.TheirMsAt = NowMs();
+                    if (p.Length > 5) Count(peer, p[5]);
+                    if (echo > 0 && NowMs() >= echo) peer.Rtt = (int)(NowMs() - echo);
+                    if (peer.Pub == null) peer.Pub = from;
+                    reply = NowMs() - peer.LastHiMs > 900;
+                }
+                if (reply) SendHi(peer, from, r);
+                if (!was) Fire(Changed);
+            }
+            else if (kind == "WANT") OnWant(p, r);
+            else if (kind == "FILE") OnFile(p, file);
+            else if (kind == "PLAY" || kind == "SND")
+            {
+                var sound = p.Length > 5 ? SoundRef.Parse(p[5]) : null;
+                if (kind == "SND" && sound == null) return;
+                if (p.Length < 5 || !Fresh(p[4], now)) return;
+                int s;
+                if (!int.TryParse(p[3], out s)) return;
+                var peer = Get(id);
+                if (peer == null) return;
+                bool isNew;
+                lock (gate)
+                {
+                    peer.Name = Clean(p[2]);
+                    Count(peer, p[3]);
+                    // a sound they haven't told us about yet
+                    if (sound != null && sound.Hash != Sound.DefaultHash && peer.Sounds.Length < 16 && !peer.Sounds.Any(x => x.Hash == sound.Hash)) peer.Sounds = peer.Sounds.Concat(new[] { sound }).ToArray();
+                    if (from == null) peer.LastRelay = DateTime.UtcNow;
+                    string key = id + "|" + s;
+                    isNew = seen.Add(key);
+                    if (isNew)
+                    {
+                        seenOrder.Enqueue(key);
+                        if (seenOrder.Count > 5000) seen.Remove(seenOrder.Dequeue());
+                        // nobody can flood us, not even under many names
+                        var t = DateTime.UtcNow;
+                        if ((t - peer.LastPlay).TotalMilliseconds < 400 || (t - lastHeard).TotalMilliseconds < 150) isNew = false;
+                        else peer.LastPlay = lastHeard = t;
+                    }
+                }
+                if (isNew)
+                {
+                    var h = Played;
+                    if (h != null) h(peer.Name, false, sound, kind == "SND");
+                }
+            }
+        }
+
+        static void Count(Peer peer, string presses)
+        {
+            int n;
+            if (int.TryParse(presses, out n) && n > peer.Presses) peer.Presses = Math.Min(n, 999999);
+        }
+
+        Peer Get(string id)
+        {
+            lock (gate)
+            {
+                Peer p;
+                if (peers.TryGetValue(id, out p)) return p;
+                if (peers.Count >= MaxFriends)
+                {
+                    // full: whoever was never connected directly and was quiet the longest makes room
+                    var quiet = peers.Values.Where(x => x.LastUdp == DateTime.MinValue).OrderBy(x => x.LastRelay).FirstOrDefault();
+                    if (quiet == null) return null;
+                    peers.Remove(quiet.Id);
+                }
+                p = new Peer { Id = id };
+                peers[id] = p;
+                return p;
+            }
+        }
+
+        void Announce(string kind)
+        {
+            lastPresence = DateTime.UtcNow;
+            string sounds;
+            lock (gate) { sounds = SoundRef.PackAll(mine); mineChanged = DateTime.MinValue; }
+            Publish(kind + "|" + Id + "|" + Clean(Name) + "|" + (NoDirect ? "-|-" : Ep(Public) + "|" + Ep(Lan)) + "|" + NowS() + "|" + seq + "|" + sounds, room, 0);
+        }
+
+        void SendHi(Peer peer, IPEndPoint ep, Room r)
+        {
+            long echo;
+            // their clock when they sent, plus how long it has been waiting here
+            lock (gate) { echo = peer.TheirMs == 0 ? 0 : peer.TheirMs + NowMs() - peer.TheirMsAt; peer.LastHiMs = NowMs(); }
+            Send("HI|" + Id + "|" + Clean(Name) + "|" + NowMs() + "|" + echo + "|" + seq, ep, r);
+        }
+
+        void Send(string text, IPEndPoint ep, Room r)
+        {
+            if (ep == null || r == null || !running) return;
+            byte[] box = r.Seal(Encoding.UTF8.GetBytes(text));
+            byte[] pkt = new byte[box.Length + 3];
+            pkt[0] = (byte)'T'; pkt[1] = (byte)'S'; pkt[2] = (byte)'1';
+            Buffer.BlockCopy(box, 0, pkt, 3, box.Length);
+            try { udp.Send(pkt, pkt.Length, ep); } catch { }
+        }
+
+        void Publish(string text, Room r, int waitMs)
+        {
+            if (r == null) return;
+            string payload = Convert.ToBase64String(r.Seal(Encoding.UTF8.GetBytes(text)));
+            if (RelayBase == "memory") { MemoryRelay.Publish(r.Topic, payload); return; }
+            bool presence = text.StartsWith("HERE|") || text.StartsWith("ALSO|");
+            lock (gate)
+            {
+                if (DateTime.UtcNow < pausedUntil) { missedPresence |= presence; return; }
+            }
+            string url = RelayBase + "/" + r.Topic;
+            var done = new ManualResetEvent(false);
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    var req = (HttpWebRequest)WebRequest.Create(url);
+                    req.Method = "POST";
+                    req.AllowAutoRedirect = false;
+                    req.UserAgent = Agent;
+                    req.Timeout = 8000;
+                    byte[] body = Encoding.UTF8.GetBytes(payload);
+                    req.ContentLength = body.Length;
+                    using (var s = req.GetRequestStream()) s.Write(body, 0, body.Length);
+                    using (req.GetResponse()) { }
+                }
+                catch (WebException ex)
+                {
+                    var a = ex.Response as HttpWebResponse;
+                    bool tooMany = a != null && (int)a.StatusCode == 429;
+                    if (a != null) a.Close();
+                    if (tooMany) Pause(presence); else Say("The relay can't be reached right now.");
+                }
+                catch (Exception) { Say("The relay can't be reached right now."); }
+                finally { done.Set(); }
+            });
+            if (waitMs > 0) done.WaitOne(waitMs);
+        }
+
+        /// Too many messages. Asks the relay whether that was it for today, or just too fast, and waits that long.
+        void Pause(bool presence)
+        {
+            lock (gate)
+            {
+                missedPresence |= presence;
+                if (DateTime.UtcNow < pausedUntil) return;
+                pausedUntil = DateTime.UtcNow.AddMilliseconds(BreakMs);
+                pausedForDay = false;
+            }
+            long left = -1, wait = 0;
+            try
+            {
+                var q = (HttpWebRequest)WebRequest.Create(RelayBase + "/v1/account");
+                q.UserAgent = Agent;
+                q.AllowAutoRedirect = false;
+                q.Timeout = 8000;
+                using (var a = q.GetResponse())
+                using (var rd = new StreamReader(a.GetResponseStream(), Encoding.UTF8))
+                {
+                    var stats = (Dictionary<string, object>)Json.Deserialize<Dictionary<string, object>>(rd.ReadToEnd())["stats"];
+                    left = Convert.ToInt64(stats["messages_remaining"]);
+                    DateTime theirs; // by the relay's own clock: this PC's may be wrong
+                    if (!DateTime.TryParse(a.Headers["Date"], System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal, out theirs)) theirs = DateTime.UtcNow;
+                    wait = Convert.ToInt64(stats["reset_at"]) - (long)(theirs - Epoch).TotalSeconds;
+                }
+            }
+            catch { }
+            if (left == 0 && wait > 0)
+            {
+                lock (gate)
+                {
+                    pausedUntil = DateTime.UtcNow.AddSeconds(Math.Min(wait, 25 * 3600) + 2);
+                    pausedForDay = true;
+                }
+                var back = RelayBack;
+                if (back != null) Say("Today's relay messages are used up. Back at " + back.Value.ToString("HH:mm") + ".");
+            }
+            else Say("Too fast for the relay. It is back in a few seconds.");
+            Fire(Changed);
+        }
+
+        void SubscribeLoop(Room r, int mine)
+        {
+            string since = null;
+            int fails = 0;
+            var heard = DateTime.MinValue;
+            while (Now(mine))
+            {
+                try
+                {
+                    var req = (HttpWebRequest)WebRequest.Create(RelayBase + "/" + r.Topic + "/json" + (since != null ? "?since=" + since : ""));
+                    req.UserAgent = Agent;
+                    req.AllowAutoRedirect = false;
+                    req.Timeout = 15000;
+                    req.ReadWriteTimeout = 120000; // the relay sends a keepalive about every 45 s
+                    subReq = req;
+                    using (var resp = req.GetResponse())
+                    using (var rd = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    {
+                        if (fails > 0 && (DateTime.UtcNow - heard).TotalMilliseconds > AwayMs) Reappear(mine);
+                        fails = 0;
+                        heard = DateTime.UtcNow;
+                        subReady.Set();
+                        if (since == null) since = NowS().ToString();
+                        string line;
+                        while (Now(mine) && (line = rd.ReadLine()) != null && Now(mine))
+                        {
+                            heard = DateTime.UtcNow;
+                            Dictionary<string, object> m;
+                            try { m = Json.Deserialize<Dictionary<string, object>>(line); }
+                            catch { continue; }
+                            object ev, msg, id, att;
+                            string file = null;
+                            if (m == null || !m.TryGetValue("event", out ev) || (ev as string) != "message") continue;
+                            if (m.TryGetValue("id", out id) && id is string) since = (string)id; // after a reconnect, nothing is missed
+                            if (m.TryGetValue("message", out msg)) {
+                                if (m.TryGetValue("attachment", out att) && att is Dictionary<string, object> && ((Dictionary<string, object>)att).ContainsKey("url")) file = ((Dictionary<string, object>)att)["url"] as string;
+                                FromRelay(r.Topic, msg as string, file);
+                            }
+                        }
+                    }
+                }
+                catch (Exception)
+                {
+                    if (!Now(mine)) return;
+                    fails++;
+                    if (fails == 1 || fails % 10 == 0) Say("The relay can't be reached. Trying again.");
+                    Thread.Sleep(Math.Min(30000, 2000 * fails));
+                }
+            }
+        }
+
+        void Say(string s) { var h = Info; if (h != null) h(s); }
+        static void Fire(Action a) { if (a != null) a(); }
+
+        public static bool Fresh(string t, long now)
+        {
+            long v;
+            return long.TryParse(t, out v) && Math.Abs(now - v) <= 300; // PCs' clocks may differ a little
+        }
+
+        public static string Clean(string name)
+        {
+            var sb = new StringBuilder();
+            foreach (char c in name ?? "") if (!char.IsControl(c) && c != '|') sb.Append(c);
+            string s = sb.ToString().Trim();
+            if (s.Length > 24) s = s.Substring(0, 24);
+            return s.Length == 0 ? "Friend" : s;
+        }
+
+        /// Only addresses a friend's PC can really have: the app must not send anything elsewhere.
+        IPEndPoint Allowed(IPEndPoint e)
+        {
+            if (e == null || e.AddressFamily != AddressFamily.InterNetwork || e.Port < 1024) return null;
+            byte[] b = e.Address.GetAddressBytes();
+            if (b[0] == 0 || b[0] >= 224 || (b[0] == 169 && b[1] == 254)) return null;
+            if (b[0] == 127 && Bind.Equals(IPAddress.Any)) return null;
+            return e;
+        }
+
+        static string Ep(IPEndPoint e) { return e == null ? "-" : e.Address + ":" + e.Port; }
+
+        public static IPEndPoint ParseEp(string s)
+        {
+            if (string.IsNullOrEmpty(s) || s == "-") return null;
+            int c = s.LastIndexOf(':');
+            IPAddress a;
+            int port;
+            if (c <= 0 || !IPAddress.TryParse(s.Substring(0, c), out a) || !int.TryParse(s.Substring(c + 1), out port) || port <= 0 || port > 65535) return null;
+            return new IPEndPoint(a, port);
+        }
+
+        static IPEndPoint Resolve(string hostPort)
+        {
+            int c = hostPort.LastIndexOf(':');
+            var a = Dns.GetHostAddresses(hostPort.Substring(0, c)).FirstOrDefault(x => x.AddressFamily == AddressFamily.InterNetwork);
+            return a == null ? null : new IPEndPoint(a, int.Parse(hostPort.Substring(c + 1)));
+        }
+
+        static IPAddress LocalAddress()
+        {
+            try
+            {
+                using (var s = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
+                {
+                    s.Connect("8.8.8.8", 65530); // picks the network card that reaches the internet; nothing is sent
+                    return ((IPEndPoint)s.LocalEndPoint).Address;
+                }
+            }
+            catch { return IPAddress.Loopback; }
+        }
+    }
+}
