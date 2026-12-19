@@ -309,7 +309,7 @@ namespace PartySoundboard
                 var f = new MainForm(new[] { "--local" }); f.Show(); PumpFor(300);
                 var w = f.SoundsForm; w.ShowNextTo(f); PumpFor(200);
                 Func<Form, string, Control> find = (form, text) => All(form).First(c => c.Text == text);
-                Control status = All(f).First(c => c.Bounds == new Rectangle(20, 566, 380, 20)), offer = All(f).First(c => c.Bounds == new Rectangle(20, 601, 230, 20)), yes = find(f, "Accept"), no = find(f, "No");
+                Control status = All(f).First(c => c.Bounds == new Rectangle(20, 550, 380, 20)), offer = All(f).First(c => c.Bounds == new Rectangle(20, 585, 230, 20)), yes = find(f, "Accept"), no = find(f, "No");
                 string main0 = Places(f), more0 = Places(w); int moved = 0;
                 Action<string> still = what => { if (Places(f) != main0 || Places(w) != more0) { moved++; Ok("nothing moved: " + what, false); } foreach (var t in TooLong(f).Concat(TooLong(w))) Ok("text fits (" + what + "): " + t, false); };
                 still("start");
@@ -354,15 +354,15 @@ namespace PartySoundboard
 
                 // own keys
                 w.ShowNextTo(f); string horn = file("my horn", 500), bruh = file("bruh", 600);
-                Func<int, int, Control> cell = (row, col) => All(w).Single(c => c.Top == 62 + 34 * row && c.Left == new[] { 16, 184, 356, 394 }[col]);
+                Func<int, int, Control> cell = (row, col) => All(w).Single(c => c.Top == 62 + 34 * (row + 1) && c.Left == new[] { 16, 184, 356, 394 }[col]);
                 using (var a = Shot(w))
                 {
                     Press(w, cell(0, 0)); Ok("waits for a key", w.IsCapturing && cell(0, 0).Text == "Press keys…"); still("waiting");
                     Type(w, 0x11, 0x11); Ok("ctrl alone isn't enough", w.IsCapturing); Type(w, 0x31, 0x11); Ok("ctrl+1: " + w.StatusText, !w.IsCapturing && f.Bindings[0].Key.Name == "Ctrl+1" && cell(0, 0).Text == "Ctrl+1");
-                    using (var b = Shot(w)) Ok("only that row changes", OnlyThere(w, a, b, cell(0, 0), cell(0, 1), cell(0, 2), cell(0, 3), All(w).First(c => c.Top == 408)));
+                    using (var b = Shot(w)) Ok("only that row changes", OnlyThere(w, a, b, cell(0, 0), cell(0, 1), cell(0, 2), cell(0, 3), All(w).First(c => c.Top == 442)));
                 }
                 Ok("sound: " + w.StatusText, w.SetSound(0, horn) && cell(0, 1).Text == "my horn" && cell(0, 2).Enabled); still("set");
-                Press(w, cell(1, 0)); Type(w, 0x31, 0x11); Ok("taken: " + w.StatusText, w.IsCapturing && w.StatusText == "Ctrl+1 is already used in row 1."); Type(w, 0x41); Ok("a plain letter: " + w.StatusText, w.IsCapturing && w.StatusText.StartsWith("Hold Ctrl")); still("why not");
+                Press(w, cell(1, 0)); Type(w, 0x31, 0x11); Ok("taken: " + w.StatusText, w.IsCapturing && w.StatusText == "Ctrl+1 is already used for my horn."); Type(w, 0x41); Ok("a plain letter: " + w.StatusText, w.IsCapturing && w.StatusText.StartsWith("Hold Ctrl")); still("why not");
                 Type(w, 0x46, 0x10); Ok("shift+F", f.Bindings[1].Key.Name == "Shift+F"); Press(w, cell(2, 0)); Type(w, 0x33, 0x12); Ok("alt+3", f.Bindings[2].Key.Name == "Alt+3"); Press(w, cell(3, 0)); Type(w, 0x74); Ok("F5", f.Bindings[3].Key.Name == "F5");
                 Press(w, cell(4, 0)); Type(w, 0x65, 0x11, 0x10, 0x12); Ok("longest: " + f.Bindings[4].Key.Name, f.Bindings[4].Key.Name == "Ctrl+Shift+Alt+Num 5"); Press(w, cell(5, 0)); Type(w, 0x1B); Ok("esc", !w.IsCapturing && f.Bindings[5].Key.IsNone); still("keys");
                 w.Drop(new[] { bruh }, 1); Ok("dropped on a row", cell(1, 1).Text == "bruh");
@@ -381,11 +381,21 @@ namespace PartySoundboard
                 // deleted or replaced by hand
                 w.SetKey(0, new Combo(1, 0x31)); w.SetSound(0, file("mine", 2100)); string mp = f.Bindings[0].Sound.Path; f.Press(new Combo(1, 0x31)); PumpFor(50); string len = Sound.Ask("length"); Sound.Close(mp); File.Delete(mp); File.WriteAllBytes(mp, Tone(700, 3000)); f.Press(new Combo(1, 0x31)); PumpFor(50);
                 Ok("a replaced file: " + len + " then " + Sound.Ask("length"), len != Sound.Ask("length")); File.Delete(Path.Combine(src, "x")); Sound.Close(mp); File.Delete(mp); PumpFor(1000); f.Press(new Combo(1, 0x31)); PumpFor(50);
-                Ok("a deleted one: " + f.StatusText, f.StatusText == "mine is gone. Choose it again in More sounds." && cell(0, 1).Text == "File is gone: choose again" && cell(0, 0).Text == "Ctrl+1"); still("deleted");
+                Ok("a deleted one: " + f.StatusText, f.StatusText == "mine is gone. Choose it again in Sounds." && cell(0, 1).Text == "File is gone: choose again" && cell(0, 0).Text == "Ctrl+1"); still("deleted");
                 // the sound that comes with the program, on a friend's extra key
-                string own = file("own tab", 2200); f.SetMain(own); PumpFor(100); ben.Net.Play(new SoundRef { Hash = Sound.DefaultHash, Ext = "wav", Size = 543084, Title = "sound" }, true);
-                Ok("not my own Tab sound: " + f.StatusText, PumpUntil(() => f.StatusText == "Friend 0 played sound.", 5000) || pictures != null); Ok("but that one", Sound.Current != own && Sound.Current != null && SoundFormat.Hash(File.ReadAllBytes(Sound.Current)) == Sound.DefaultHash);
-                string huge = Path.Combine(src, "huge.wav"); File.WriteAllBytes(huge, Tone(400, 130000)); f.SetMain(huge); PumpFor(50); Ok("too big to share: " + f.StatusText, f.StatusText.StartsWith("Friends keep their own. Too big")); still("too big"); Fits(f.StatusText);
+                Func<int, Control> tab = col => cell(-1, col); const int T = SoundsWindow.TabRow; Action<string> tabRow = text => Ok("Tab row: " + tab(1).Text, tab(0).Text == "Tab" && tab(1).Text == text);
+                tabRow("scoreboard (default)"); Ok("the default can't be reset", tab(2).Enabled && !tab(3).Enabled); Press(w, tab(0)); Ok("Tab's key stays: " + w.StatusText, !w.IsCapturing);
+                Press(w, tab(2)); Ok("▶ plays the default", Sound.Current != null && SoundFormat.Hash(File.ReadAllBytes(Sound.Current)) == Sound.DefaultHash);
+                string own = file("own tab", 2200); using (var a = Shot(w)) { Ok("another sound: " + w.StatusText, w.SetSound(T, own)); using (var b = Shot(w)) Ok("only the Tab row changes", OnlyThere(w, a, b, tab(0), tab(1), tab(2), tab(3), All(w).First(c => c.Top == 442))); }
+                tabRow("own tab"); Ok("a copy of it", f.TabKey.Sound.Path.StartsWith(f.Sounds.Folder) && tab(3).Enabled); File.Delete(own); f.Press(Combo.Tab); Ok("Tab plays it: " + f.StatusText, PumpUntil(() => Sound.Current == f.TabKey.Sound.Path && f.StatusText == "You played own tab.", 3000)); still("own tab");
+                Ok("friends are asked", PumpUntil(() => ben.From("Ann").Any(x => x.Title == "own tab"), 8000));
+                PumpFor(450); ben.Net.Play(new SoundRef { Hash = Sound.DefaultHash, Ext = "wav", Size = 543084, Title = "sound" }, true);
+                Ok("not my own Tab sound: " + f.StatusText, PumpUntil(() => f.StatusText.EndsWith(" played sound."), 5000)); Ok("but that one", Sound.Current != f.TabKey.Sound.Path && Sound.Current != null && SoundFormat.Hash(File.ReadAllBytes(Sound.Current)) == Sound.DefaultHash);
+                string huge = Path.Combine(src, "huge.wav"); File.WriteAllBytes(huge, Tone(400, 130000)); Ok("too big: " + w.StatusText, !w.SetSound(T, huge) && w.StatusText.StartsWith("Too big")); tabRow("own tab");
+                w.Drop(new[] { file("dropped", 2300) }, T); tabRow("dropped"); Ok("dropped on Tab, the others stay", f.TabKey.Key.Equals(Combo.Tab) && f.Bindings.All(b => b.Sound == null || b.Sound.Ref.Title != "dropped"));
+                string lost = f.TabKey.Sound.Path; Sound.Close(lost); File.Delete(lost); f.Press(Combo.Tab); PumpFor(50); tabRow("File is gone: choose again"); Ok("says so: " + f.StatusText, f.StatusText == "The Tab sound is gone. Choose it again in Sounds." && !tab(2).Enabled && tab(3).Enabled); Fits(f.StatusText); still("Tab sound gone");
+                Press(w, tab(3)); tabRow("scoreboard (default)"); f.Press(Combo.Tab); PumpFor(50); Ok("✕ brings the default back: " + w.StatusText, SoundFormat.Hash(File.ReadAllBytes(Sound.Current)) == Sound.DefaultHash && !tab(3).Enabled); Ok("nothing to ask friends then", PumpUntil(() => !ben.From("Ann").Any(x => x.Title == "dropped" || x.Title == "own tab"), 8000));
+                w.SetSound(T, file("last tab", 2400)); still("Tab done");
                 // a low screen
                 using (var low = new Form { ClientSize = new Size(420, 636), FormBorderStyle = FormBorderStyle.FixedSingle }) { var b = new Button { Bounds = new Rectangle(256, 596, 76, 28) }; low.Controls.Add(b); Look.Fit(low, 600); low.Show(); PumpFor(50); low.ScrollControlIntoView(b); Ok("a low screen: everything can be reached", low.Height <= 600 && low.ClientRectangle.Contains(b.Bounds) && !low.HorizontalScroll.Visible); }
                 string keys = string.Join(" ", f.Bindings.Select(b => b.Key.Save() + (b.Sound == null ? "" : b.Sound.Ref.Hash)));
@@ -396,9 +406,13 @@ namespace PartySoundboard
                 w.Close(); Ok("closing it only hides it", !w.IsDisposed && !w.Visible && f.Visible); w.ShowNextTo(f); still("open again");
                 Ok("nothing ever moved", moved == 0);
                 f.Close(); PumpFor(50); Ok("closed", f.IsDisposed);
-                var f2 = new MainForm(new[] { "--local" }); f2.Show(); PumpFor(100); Ok("keys are remembered", string.Join(" ", f2.Bindings.Select(b => b.Key.Save() + (b.Sound == null ? "" : b.Sound.Ref.Hash))) == keys);
+                var f2 = new MainForm(new[] { "--local" }); f2.Show(); PumpFor(100); Ok("keys are remembered", string.Join(" ", f2.Bindings.Select(b => b.Key.Save() + (b.Sound == null ? "" : b.Sound.Ref.Hash))) == keys && f2.TabKey.Sound.Ref.Title == "last tab");
                 File.Delete(f2.Bindings[1].Sound.Path); f2.Press(f2.Bindings[1].Key); PumpFor(100); Ok("a deleted file: " + f2.StatusText, f2.StatusText != ""); Sound.Close(); f2.Close(); PumpFor(50);
-                var f3 = new MainForm(new[] { "--local" }); f3.Show(); f3.SoundsForm.ShowNextTo(f3); PumpFor(100); Ok("is shown as gone, the key stays", All(f3.SoundsForm).Any(c => c.Text == "File is gone: choose again") && !f3.Bindings[1].Key.IsNone); f3.Close();
+                var f3 = new MainForm(new[] { "--local" }); f3.Show(); f3.SoundsForm.ShowNextTo(f3); PumpFor(100); Ok("is shown as gone, the key stays", All(f3.SoundsForm).Any(c => c.Text == "File is gone: choose again") && !f3.Bindings[1].Key.IsNone); f3.Close(); PumpFor(50);
+                // the program's folder was moved; and a file from an older version that is too big for friends
+                string ini = Path.Combine(data, "PartySoundboard.ini"); Action<string> tabIs = p => File.WriteAllLines(ini, File.ReadAllLines(ini).Select(x => x.StartsWith("sound=") ? "sound=" + p : x));
+                tabIs(@"C:\gone\sounds\" + Path.GetFileName(f2.TabKey.Sound.Path)); var f4 = new MainForm(new[] { "--local" }); Ok("a moved folder", f4.TabKey.Sound.Ref.Title == "last tab"); f4.Show(); f4.Close(); PumpFor(50);
+                tabIs(huge); var f5 = new MainForm(new[] { "--local" }); f5.Show(); f5.SoundsForm.ShowNextTo(f5); PumpFor(50); f5.Press(Combo.Tab); Ok("a large old one still plays", PumpUntil(() => Sound.Current == huge, 3000) && All(f5.SoundsForm).Any(c => c.Text == "huge.wav (only you)")); Sound.Close(); f5.Close();
                 foreach (var g in friends) g.Net.Dispose();
             }
             catch (Exception ex) { Ok("went through: " + ex, false); }

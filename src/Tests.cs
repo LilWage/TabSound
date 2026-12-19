@@ -23,7 +23,9 @@ namespace PartySoundboard
             readonly List<HttpListenerResponse> lines = new List<HttpListenerResponse>();
             int next;
             public int Messages, Refused, Left = int.MaxValue; // Left: for today
-            public int Uploads, Fetched; public bool Full; public List<byte[]> Stored = new List<byte[]>(); public Action<int> OnMessage;
+            public int Uploads, Fetched; public bool Full; public List<byte[]> Stored = new List<byte[]>(); public Action<int> OnMessage; public readonly List<string> RefusedText = new List<string>();
+            /// What was refused, as the room reads it.
+            public string[] RefusedIn(Room r) { lock (lines) return RefusedText.Select(x => Encoding.UTF8.GetString(r.Open(Convert.FromBase64String(x)) ?? new byte[0])).ToArray(); }
             readonly Dictionary<string, byte[]> files = new Dictionary<string, byte[]>();
             public string Put(byte[] b) { lock (files) { string n = "file" + files.Count + ".bin"; files[n] = b; Stored.Add(b); return n; } }
             public void Lose() { lock (files) foreach (var k in files.Keys.ToArray()) files[k] = null; }
@@ -81,6 +83,7 @@ namespace PartySoundboard
                 }
                 if (c.Request.HttpMethod == "POST" && (Short || Interlocked.Decrement(ref Left) < 0))
                 {
+                    string no = new StreamReader(c.Request.InputStream).ReadToEnd(); lock (lines) RefusedText.Add(no);
                     Interlocked.Increment(ref Refused); c.Response.StatusCode = 429; c.Response.Close(); return;
                 }
                 if (c.Request.HttpMethod == "POST")
@@ -436,9 +439,10 @@ namespace PartySoundboard
             Ok("limit: over by itself", Wait(() => me.Net.RelayBack == null && lou.Net.RelayBack == null, 8000));
             Ok("limit: newcomer shows up by itself", Wait(() => me.Net.Friends().Any(q => q.Name == "Lou") && lou.Net.Friends().Count == 3, 6000));
             me.Net.Play(); Ok("limit: relay friends hear again", Wait(() => pal.Count == 2, 3000)); Thread.Sleep(500);
-            me.Said.Clear(); int refused = relay.Refused; me.Net.BreakMs = 4000; relay.Short = true;
+            me.Said.Clear(); int refused = relay.RefusedIn(room4).Length; me.Net.BreakMs = 4000; relay.Short = true;
             me.Net.Play(); Ok("too fast: says so", Wait(() => me.Said.Count == 1 && me.Said[0].StartsWith("Too fast"), 4000) && me.Net.RelayBack == null);
-            Thread.Sleep(450); me.Net.Play(); Thread.Sleep(300); Ok("too fast: waits", relay.Refused == refused + 1);
+            Thread.Sleep(450); me.Net.Play(); Thread.Sleep(300); var no4 = relay.RefusedIn(room4).Skip(refused).ToArray(); int mine4 = no4.Count(z => z.Split('|')[1] == me.Net.Id); // (an answer of somebody else may still be on its way)
+            if (no4.Length > mine4) Console.WriteLine("  also refused: " + string.Join(" / ", no4.Where(z => z.Split('|')[1] != me.Net.Id))); Ok("too fast: waits " + mine4, mine4 == 1);
             relay.Short = false; int palN = pal.Count; bool goesOn = false;
             for (int i = 0; i < 24 && !goesOn; i++) { me.Net.Play(); goesOn = Wait(() => pal.Count > palN, 500); }
             Ok("too fast: goes on", goesOn);

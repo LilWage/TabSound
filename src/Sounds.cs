@@ -97,7 +97,7 @@ namespace PartySoundboard
         public string Name { get { return System.IO.Path.GetFileName(Path); } }
     }
 
-    /// The "sounds" folder: copies of your own extra sounds, and the ones accepted from friends.
+    /// The "sounds" folder: copies of your own sounds, and the ones accepted from friends.
     public class Library
     {
         const int MaxFiles = 300;
@@ -129,12 +129,14 @@ namespace PartySoundboard
             catch { return null; }
         }
 
+        /// Files of the folder carry a piece of their fingerprint in the name: "air horn (12ab34cd).mp3".
+        static string TitleOf(string path) { return SoundFormat.Title(Regex.Replace(Path.GetFileNameWithoutExtension(path), @" \([0-9a-f]{8}\)$", "")); }
+
         SoundFile Remember(byte[] b, string path)
         {
             string ext = SoundFormat.Of(b);
             if (ext == null) return null;
-            string name = Regex.Replace(Path.GetFileNameWithoutExtension(path), @" \([0-9a-f]{8}\)$", "");
-            var s = new SoundFile { Path = path, Ref = new SoundRef { Hash = SoundFormat.Hash(b), Ext = ext, Size = b.Length, Title = SoundFormat.Title(name) } };
+            var s = new SoundFile { Path = path, Ref = new SoundRef { Hash = SoundFormat.Hash(b), Ext = ext, Size = b.Length, Title = TitleOf(path) } };
             lock (gate)
             {
                 SoundFile old;
@@ -165,7 +167,7 @@ namespace PartySoundboard
             byte[] b = Read(path);
             string ext = SoundFormat.Of(b);
             if (ext == null) throw new InvalidDataException("Only mp3 and wav work here.");
-            return new SoundFile { Path = path, Ref = new SoundRef { Hash = SoundFormat.Hash(b), Ext = ext, Size = b.Length, Title = SoundFormat.Title(Path.GetFileNameWithoutExtension(path)) } };
+            return new SoundFile { Path = path, Ref = new SoundRef { Hash = SoundFormat.Hash(b), Ext = ext, Size = b.Length, Title = TitleOf(path) } };
         }
 
         /// Copies a file into the folder, so it still works when the original is moved or deleted.
@@ -173,6 +175,15 @@ namespace PartySoundboard
         {
             var s = Describe(path);
             return Keep(Read(path), s.Ref);
+        }
+
+        /// The sound that comes with the program, as a file of the folder.
+        public SoundFile Default()
+        {
+            var known = Find(Sound.DefaultHash);
+            if (known != null) return known;
+            byte[] b = Sound.Default();
+            return Keep(b, new SoundRef { Hash = Sound.DefaultHash, Ext = "wav", Size = b.Length, Title = "scoreboard" });
         }
 
         /// A file from a friend: kept only if it is exactly what was announced.

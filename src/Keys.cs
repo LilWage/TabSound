@@ -37,7 +37,7 @@ namespace PartySoundboard
             if (Vk == 0 || Trigger.ModifierOf(Vk) != 0) return "Press a key together with Ctrl, Shift or Alt.";
             if ((Mods & Win) != 0) return "The Windows key can't be used.";
             if (Vk == 0x1B) return "Esc can't be used.";
-            if (Vk == 0x09) return "Tab has its own sound, in the main window.";
+            if (Vk == 0x09) return "Tab has its own row, at the top.";
             bool function = Vk >= 0x70 && Vk <= 0x87, pad = Vk >= 0x60 && Vk <= 0x6F;
             if (Mods == 0 && !function && !pad) return "Hold Ctrl, Shift or Alt as well, or it plays while you type.";
             if (Mods == Alt && Vk == 0x73) return "Alt+F4 closes windows.";

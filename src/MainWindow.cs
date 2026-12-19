@@ -310,10 +310,12 @@ namespace PartySoundboard
         readonly Binding[] keys = Enumerable.Range(0, SoundsWindow.Rows).Select(_ => new Binding()).ToArray();
         readonly string screenshot;
         readonly bool local;
-        SoundFile main; // the Tab sound, if it isn't the one everybody has and can be shared
+        readonly Binding tab = new Binding { Key = Combo.Tab };
+        /// The Tab sound, if it isn't the one everybody has and can be shared.
+        volatile SoundFile main;
         SoundsWindow sounds;
         TextBox txtName, txtCode;
-        Label lblCode, lblSound, lblStatus, lblVol, lblOffer;
+        Label lblCode, lblStatus, lblVol, lblOffer;
         FriendList lstFriends;
         Slider trkVol;
         CheckBox chkTab, chkHide, chkTray;
@@ -332,6 +334,7 @@ namespace PartySoundboard
         public Net Network { get { return net; } }
         public SoundsWindow SoundsForm { get { return sounds; } }
         public Binding[] Bindings { get { return keys; } }
+        public Binding TabKey { get { return tab; } }
         public Library Sounds { get { return library; } }
         public string OfferText { get { return lblOffer.Text; } }
         public string StatusText { get { return lblStatus.Text; } }
@@ -343,7 +346,7 @@ namespace PartySoundboard
             local = args.Contains("--local");
             for (int i = 0; i + 1 < args.Length; i++) if (args[i] == "--screenshot") screenshot = args[i + 1];
             Text = "PartySoundboard";
-            ClientSize = new Size(420, 636);
+            ClientSize = new Size(420, 620);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -353,6 +356,14 @@ namespace PartySoundboard
             Font = new Font("Segoe UI", 10f);
             Icon = Look.AppIcon(SystemInformation.IconSize);
 
+            library = new Library(Path.Combine(Settings.Folder(), "sounds"));
+            try
+            {
+                // the whole folder was moved somewhere else
+                string moved = string.IsNullOrEmpty(cfg.Sound) ? "" : Path.Combine(library.Folder, Path.GetFileName(cfg.Sound));
+                if (moved != "" && !File.Exists(cfg.Sound) && File.Exists(moved)) cfg.Sound = moved;
+            }
+            catch (ArgumentException) { } // not a path at all
             if (string.IsNullOrEmpty(cfg.Sound) || !File.Exists(cfg.Sound))
             {
                 string dir = AppDomain.CurrentDomain.BaseDirectory;
@@ -366,7 +377,6 @@ namespace PartySoundboard
             }
             else if (Sound.IsOldChime(cfg.Sound)) { try { Sound.WriteDefault(cfg.Sound); } catch { } }
 
-            library = new Library(Path.Combine(Settings.Folder(), "sounds"));
             for (int i = 0; i < keys.Length; i++)
             {
                 string[] p = (cfg.Keys[i] ?? "").Split(new[] { ':' }, 2);
@@ -375,13 +385,13 @@ namespace PartySoundboard
                 keys[i].Sound = library.Look(Path.Combine(library.Folder, p[1]));
                 if (keys[i].Sound == null) keys[i].Missing = p[1];
             }
+            DescribeTab();
             Build();
-            sounds = new SoundsWindow(keys, library);
+            sounds = new SoundsWindow(tab, keys, library);
             sounds.Changed += KeysChanged;
-            sounds.Try += s => { string err = Sound.Play(s.Path, cfg.Volume); Status(err ?? "Only you heard that.", err != null); };
+            sounds.Try += k => { string err = Sound.Play(k == tab ? cfg.Sound : k.Sound.Path, cfg.Volume); Status(err ?? "Only you heard that.", err != null); };
             sounds.AskAgain += () => { cfg.Refused.Clear(); cfg.Save(); RefreshOffers(); };
             WatchKeys();
-            DescribeMain();
             cfg.Trouble = () => Status(cfg.Unread ? "Your settings couldn't be read. Restart the app." : "Settings couldn't be saved: the file is in use.", true);
             if (cfg.Unread) cfg.Trouble();
 
@@ -477,25 +487,16 @@ namespace PartySoundboard
             lstFriends = new FriendList { Location = new Point(20, 262), Size = new Size(380, 5 * FriendList.Row), BackColor = Look.Box, ForeColor = Look.Fg, Font = new Font("Segoe UI", 10.5f) };
             Controls.Add(lstFriends);
 
-            Controls.Add(Look.Text("Tab plays", 20, 390, 9f, Look.Dim, false));
-            lblSound = Look.Line(84, 389, 316, 20, 9.5f, Look.Fg);
-            Controls.Add(lblSound);
-            var choose = Look.Btn("Choose…", 20, 412, 80, 32, false);
-            choose.Click += (s, e) => ChooseSound();
-            Controls.Add(choose);
-            var test = Look.Btn("Test", 106, 412, 62, 32, false);
-            test.Click += (s, e) => { string err = Sound.Play(cfg.Sound, cfg.Volume); Status(err ?? "Only you heard that.", err != null); };
-            Controls.Add(test);
-            var play = Look.Btn("Play for all", 174, 412, 100, 32, true);
+            var play = Look.Btn("Play Tab for all", 20, 394, 185, 34, true);
             play.Click += (s, e) => PressTab();
             Controls.Add(play);
-            var more = Look.Btn("More sounds…", 280, 412, 120, 32, false);
+            var more = Look.Btn("Sounds…", 215, 394, 185, 34, false);
             more.Click += (s, e) => OpenSounds();
             Controls.Add(more);
 
-            Controls.Add(Look.Text("Volume", 20, 458, 9f, Look.Dim, false));
-            trkVol = new Slider { Location = new Point(78, 451), Size = new Size(274, 32), Value = cfg.Volume, BackColor = Look.Bg, Accent = Look.Acc, Line = Color.FromArgb(62, 69, 82) };
-            lblVol = Look.Line(356, 457, 44, 20, 9.5f, Look.Fg);
+            Controls.Add(Look.Text("Volume", 20, 442, 9f, Look.Dim, false));
+            trkVol = new Slider { Location = new Point(78, 435), Size = new Size(274, 32), Value = cfg.Volume, BackColor = Look.Bg, Accent = Look.Acc, Line = Color.FromArgb(62, 69, 82) };
+            lblVol = Look.Line(356, 441, 44, 20, 9.5f, Look.Fg);
             lblVol.TextAlign = ContentAlignment.TopRight;
             lblVol.Text = cfg.Volume + "%";
             trkVol.Changed += () => { cfg.Volume = trkVol.Value; Sound.SetVolume(cfg.Volume); lblVol.Text = trkVol.Value + "%"; };
@@ -503,13 +504,13 @@ namespace PartySoundboard
             Controls.Add(trkVol);
             Controls.Add(lblVol);
 
-            chkTab = new CheckBox { Text = "Keys play sounds for everyone", Location = new Point(20, 488), AutoSize = true, Checked = cfg.TabOn, ForeColor = Look.Fg };
+            chkTab = new CheckBox { Text = "Keys play sounds for everyone", Location = new Point(20, 472), AutoSize = true, Checked = cfg.TabOn, ForeColor = Look.Fg };
             chkTab.CheckedChanged += (s, e) => { cfg.TabOn = trayTab.Checked = chkTab.Checked; cfg.Save(); };
             Controls.Add(chkTab);
-            chkTray = new CheckBox { Text = "Closing hides it in the tray", Location = new Point(20, 512), AutoSize = true, Checked = cfg.Tray, ForeColor = Look.Fg };
+            chkTray = new CheckBox { Text = "Closing hides it in the tray", Location = new Point(20, 496), AutoSize = true, Checked = cfg.Tray, ForeColor = Look.Fg };
             chkTray.CheckedChanged += (s, e) => { cfg.Tray = chkTray.Checked; cfg.Save(); };
             Controls.Add(chkTray);
-            chkHide = new CheckBox { Text = "Hide my internet address from friends (a bit slower)", Location = new Point(20, 536), AutoSize = true, Checked = cfg.Hide, ForeColor = Look.Fg };
+            chkHide = new CheckBox { Text = "Hide my internet address from friends (a bit slower)", Location = new Point(20, 520), AutoSize = true, Checked = cfg.Hide, ForeColor = Look.Fg };
             chkHide.CheckedChanged += (s, e) =>
             {
                 cfg.Hide = chkHide.Checked;
@@ -519,25 +520,24 @@ namespace PartySoundboard
             };
             Controls.Add(chkHide);
 
-            lblStatus = Look.Line(20, 566, 380, 20, 9.5f, Look.Acc);
+            lblStatus = Look.Line(20, 550, 380, 20, 9.5f, Look.Acc);
             Controls.Add(lblStatus);
-            lblOffer = Look.Line(20, 601, 230, 20, 9.5f, Look.Dim);
+            lblOffer = Look.Line(20, 585, 230, 20, 9.5f, Look.Dim);
             Controls.Add(lblOffer);
-            btnYes = Look.Btn("Accept", 256, 596, 76, 28, true);
+            btnYes = Look.Btn("Accept", 256, 580, 76, 28, true);
             btnYes.Visible = false;
             btnYes.Click += (s, e) => Answer(true);
             Controls.Add(btnYes);
-            btnNo = Look.Btn("No", 338, 596, 62, 28, false);
+            btnNo = Look.Btn("No", 338, 580, 62, 28, false);
             btnNo.Visible = false;
             btnNo.Click += (s, e) => Answer(false);
             Controls.Add(btnNo);
-            ShowSound();
 
             // seen only while the window is hidden
             trayTab = new MenuItem("Keys play sounds", (s, e) => chkTab.Checked = !chkTab.Checked) { Checked = cfg.TabOn };
             var open = new MenuItem("Open PartySoundboard", (s, e) => ShowUp()) { DefaultItem = true };
             tray = new NotifyIcon { Text = "PartySoundboard", Icon = Look.AppIcon(SystemInformation.SmallIconSize), ContextMenu = new ContextMenu(new[] {
-                open, new MenuItem("Play for all", (s, e) => PressTab()), trayTab, new MenuItem("-"), new MenuItem("Quit", (s, e) => Quit()) }) };
+                open, new MenuItem("Play Tab for all", (s, e) => PressTab()), trayTab, new MenuItem("-"), new MenuItem("Quit", (s, e) => Quit()) }) };
             tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ShowUp(); };
             tray.BalloonTipClicked += (s, e) => ShowUp();
         }
@@ -686,39 +686,13 @@ namespace PartySoundboard
 
         // ---- sounds
 
-        void ChooseSound()
+        /// What Tab plays, from the settings.
+        void DescribeTab()
         {
-            using (var d = new OpenFileDialog { Title = "Choose the sound for Tab", Filter = "Sounds|*.mp3;*.wav|All files|*.*" })
-                if (d.ShowDialog(this) == DialogResult.OK) SetMain(d.FileName);
+            try { tab.Sound = Library.Describe(cfg.Sound); }
+            catch { if (File.Exists(cfg.Sound)) tab.Alone = Path.GetFileName(cfg.Sound); }
+            main = tab.Sound != null && tab.Sound.Ref.Hash != Sound.DefaultHash ? tab.Sound : null;
         }
-
-        public void SetMain(string path)
-        {
-            Sound.Close(cfg.Sound);
-            cfg.Sound = path;
-            cfg.Save();
-            ShowSound();
-            string why = DescribeMain();
-            ShareMine();
-            Status(why != null ? "Friends keep their own. " + why : "Friends are asked once to accept it.", why != null);
-        }
-
-        void ShowSound() { lblSound.Text = string.IsNullOrEmpty(cfg.Sound) ? "no sound yet" : Path.GetFileName(cfg.Sound); }
-
-        /// Null if friends can have the Tab sound, or have it already; otherwise why not.
-        string DescribeMain()
-        {
-            main = null;
-            try
-            {
-                var s = Library.Describe(cfg.Sound);
-                if (s.Ref.Hash != Sound.DefaultHash) main = s;
-                return null;
-            }
-            catch (InvalidDataException ex) { return ex.Message; }
-            catch (Exception) { return "It can't be read."; }
-        }
-
         void ShareMine()
         {
             var m = main;
@@ -729,6 +703,12 @@ namespace PartySoundboard
 
         void KeysChanged()
         {
+            if (tab.Sound != null)
+            {
+                cfg.Sound = tab.Sound.Path;
+                main = tab.Sound.Ref.Hash != Sound.DefaultHash ? tab.Sound : null;
+                Sound.Prepare(cfg.Sound);
+            }
             for (int i = 0; i < keys.Length; i++)
             {
                 var k = keys[i];
@@ -762,8 +742,7 @@ namespace PartySoundboard
                 if (extra && f == null && s.Hash == Sound.DefaultHash)
                 {
                     // everyone has that one, perhaps not as a file
-                    byte[] b = Sound.Default();
-                    try { f = library.AddReceived(b, new SoundRef { Hash = s.Hash, Ext = "wav", Size = b.Length, Title = "scoreboard" }); } catch { }
+                    try { f = library.Default(); } catch { }
                 }
                 if (f != null && (extra || s.Hash != Sound.DefaultHash)) path = f.Path;
                 else if (extra && me)
@@ -772,7 +751,7 @@ namespace PartySoundboard
                     foreach (var k in keys.Where(k => k.Sound != null && k.Sound.Ref.Hash == s.Hash)) { k.Missing = k.Sound.Name; k.Sound = null; }
                     sounds.ShowRows();
                     KeysChanged();
-                    Status(what + " is gone. Choose it again in More sounds.", true);
+                    Status(what + " is gone. Choose it again in Sounds.", true);
                     return;
                 }
                 else if (extra)
@@ -785,6 +764,13 @@ namespace PartySoundboard
                 else what = "it";
             }
             string err = Sound.Play(path, cfg.Volume);
+            if (err != null && path == cfg.Sound && !File.Exists(path))
+            {
+                tab.Sound = null;
+                tab.Alone = "";
+                sounds.ShowRows();
+                err = "The Tab sound is gone. Choose it again in Sounds.";
+            }
             RefreshFriends();
             if (err != null) { Status(err, true); return; }
             if (!me) { Status(who + " played " + what + ".", false); return; }
@@ -842,7 +828,7 @@ namespace PartySoundboard
                 cfg.Refused.AddRange(o.Sounds.Select(x => x.Hash));
                 if (cfg.Refused.Count > 300) cfg.Refused.RemoveRange(0, cfg.Refused.Count - 300);
                 cfg.Save();
-                Status("Refused. You can change that under More sounds.", false);
+                Status("Refused. You can change that under Sounds.", false);
             }
             sounds.CanAskAgain = cfg.Refused.Count > 0;
             RefreshOffers();

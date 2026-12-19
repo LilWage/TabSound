@@ -4,7 +4,7 @@ Press a key and the same sound plays on every friend's PC at once, also while yo
 **Tab** works right away; up to ten more keys can have their own sounds.
 A small Windows app: one file, no installer, no account. (It used to be called TabSound.)
 
-![The PartySoundboard window](docs/screenshot.png) ![The window for more sounds](docs/sounds.png)
+![The PartySoundboard window](docs/screenshot.png) ![The window for the sounds](docs/sounds.png)
 
 ## Start
 
@@ -27,29 +27,26 @@ A small Windows app: one file, no installer, no account. (It used to be called T
   clock to open it again; right-click it to quit.
 - If it does nothing in a game that runs as administrator, start PartySoundboard as administrator too.
 
-### More sounds
+### Your sounds
 
-1. Click **More sounds...**.
-2. Click **Set key** and press one: Ctrl, Shift or Alt together with another key, or F1 to F12 or a number pad key alone.
+Click **Sounds...**. **Tab** is the first row and comes with a short "scoreboard doesn't matter" clip; ten more keys can be
+added below it:
+
+1. Click **Set key** and press one: Ctrl, Shift or Alt together with another key, or F1 to F12 or a number pad key alone.
    (Shift with a letter or digit also plays when you type a capital, like in a chat.)
-3. Click **Choose a sound...**, or drop files onto the window.
+2. Click **Choose a sound...**, or drop files onto the window.
 
-▶ plays it only for you, ✕ empties the row. Changes are saved right away.
+▶ plays it only for you, ✕ empties the row (or gives Tab its default clip back). Changes are saved right away.
 
 Sounds can be mp3 or wav files of up to 1.9 MB, which is about two minutes of mp3. They are copied into the `sounds`
 folder next to the program, so the original can be moved or deleted.
 
 ### Sounds from friends
 
-When a friend puts a new sound on a key, the bottom of the window asks whether you want it. **Accept** fetches it
+When a friend puts a new sound on a key, also on Tab, the bottom of the window asks whether you want it. **Accept** fetches it
 once; from then on their key plays it on your PC. **No** keeps it away, and **Ask again about refused ones** brings the
-question back. Nothing is fetched before you accept. The friend has to be in the room while you fetch it.
-
-### Your own Tab sound
-
-PartySoundboard comes with a short "scoreboard doesn't matter" clip. To use something else for Tab, pick a file with
-**Choose...**. Friends are asked once to accept it; until then they hear their own Tab sound. Only share sounds you are
-allowed to share.
+question back. Nothing is fetched before you accept; until then their Tab plays your own Tab sound. The friend has to be in
+the room while you fetch it. Only share sounds you are allowed to share.
 
 ### Updates
 
@@ -110,7 +107,7 @@ On GitHub, the version comes from the release's tag (like `v2.0`); otherwise fro
 | File | What is in it |
 | --- | --- |
 | `MainWindow.cs` | the window, the settings, the start |
-| `SoundsWindow.cs` | the window for more sounds |
+| `SoundsWindow.cs` | the window for the sounds |
 | `Keys.cs` | noticing the keys |
 | `Sounds.cs` | sound files and playing them |
 | `Net.cs` | rooms, encryption, connections |
