@@ -176,7 +176,7 @@ namespace PartySoundboard
         class LogFont
         {
             public int Height, Width, Escapement, Orientation, Weight;
-            public byte Italic, Underline, StrikeOut, CharSet, OutPrecision, ClipPrecision, Quality, PitchAndFamily;
+            public byte Italic, Underline, StrikeOut, Script, OutPrecision, ClipPrecision, Quality, PitchAndFamily;
             [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
             public string FaceName;
         }
