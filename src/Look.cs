@@ -534,6 +534,12 @@ namespace PartySoundboard
                     case "folder":
                         g.DrawPolygon(p, new[] { new PointF(3, 6), new PointF(9.5f, 6), new PointF(11.5f, 8), new PointF(21, 8), new PointF(21, 19), new PointF(3, 19) });
                         break;
+                    case "dot":
+                        g.FillEllipse(b, 5, 5, 14, 14);
+                        break;
+                    case "square":
+                        using (var r = Round(new RectangleF(5.5f, 5.5f, 13, 13), 2)) g.FillPath(b, r);
+                        break;
                     case "check":
                         g.DrawLines(p, new[] { new PointF(5, 12.5f), new PointF(9.5f, 17), new PointF(19, 7) });
                         break;
@@ -871,6 +877,12 @@ namespace PartySoundboard
             Box.Width = Width - 2 * Look.Px(12);
             Box.Location = new Point(Look.Px(12), (Height - Box.Height) / 2);
         }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern IntPtr SendMessageW(IntPtr h, int msg, IntPtr w, string l);
+
+        /// Grey words that show while the box is empty.
+        public string Hint { set { Box.HandleCreated += (s, e) => SendMessageW(Box.Handle, 0x1501, (IntPtr)1, value); } }
 
         void Hover(bool on) { if (over != on) { over = on; Invalidate(); } }
 

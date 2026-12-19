@@ -1,4 +1,4 @@
-// The sound files: which ones are allowed, where they are kept, and playing them.
+// The sound files: which ones are allowed, where they are kept, playing them, and recording new ones.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -180,6 +180,22 @@ namespace PartySoundboard
             return Keep(b, new SoundRef { Hash = SoundFormat.Hash(b), Ext = SoundFormat.Of(b), Size = b.Length, Title = TitleOf(path) });
         }
 
+        /// A recording: a short one as wav, a longer one as mp3, so friends get it quickly. Without a name it gets a number.
+        public SoundFile AddRecorded(Pcm s, string name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+                lock (gate) { int n = 1; while (all.Values.Any(x => x.Ref.Title == "recording " + n)) n++; name = "recording " + n; }
+            byte[] b = s.ToWav();
+            if (b.Length > Converter.WavUpTo)
+            {
+                string temp = Path.Combine(Path.GetTempPath(), "PartySoundboard " + Guid.NewGuid().ToString("N") + ".wav");
+                try { File.WriteAllBytes(temp, b); b = Converter.Convert(temp); }
+                catch (InvalidDataException) { if (b.Length > SoundFormat.MaxSize) throw; } // no mp3 on this PC: wav will do while it is small enough
+                finally { try { File.Delete(temp); } catch { } }
+            }
+            return Keep(b, new SoundRef { Hash = SoundFormat.Hash(b), Ext = SoundFormat.Of(b), Size = b.Length, Title = SoundFormat.Title(name) });
+        }
+
         /// The sound that comes with the program, as a file of the folder.
         public SoundFile Default()
         {
@@ -225,6 +241,156 @@ namespace PartySoundboard
         public byte[] Bytes(string path)
         {
             try { return Read(path); } catch { return null; }
+        }
+    }
+
+    /// Records with the microphone Windows uses by default. It is open only from Start to Stop. Call it from the window's
+    /// thread, and Take many times a second while it records: the buffers hold one second.
+    public sealed class Recorder : IDisposable
+    {
+        public const int Rate = 44100, MaxSeconds = 120;
+        const int Buffers = 10, Bytes = Rate / 10 * 2; // a tenth of a second each
+
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        struct WaveFormat { public ushort Tag, Channels; public uint PerSecond, BytesPerSecond; public ushort Align, Bits, Extra; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct WaveHeader { public IntPtr Data; public uint Length, Recorded; public IntPtr User; public uint Flags, Loops; public IntPtr Next, Reserved; }
+
+        [DllImport("winmm.dll")]
+        static extern int waveInOpen(out IntPtr h, uint device, ref WaveFormat f, IntPtr callback, IntPtr instance, uint flags);
+        [DllImport("winmm.dll")]
+        static extern int waveInPrepareHeader(IntPtr h, IntPtr header, int size);
+        [DllImport("winmm.dll")]
+        static extern int waveInUnprepareHeader(IntPtr h, IntPtr header, int size);
+        [DllImport("winmm.dll")]
+        static extern int waveInAddBuffer(IntPtr h, IntPtr header, int size);
+        [DllImport("winmm.dll")]
+        static extern int waveInStart(IntPtr h);
+        [DllImport("winmm.dll")]
+        static extern int waveInReset(IntPtr h);
+        [DllImport("winmm.dll")]
+        static extern int waveInClose(IntPtr h);
+
+        static readonly int HeaderSize = Marshal.SizeOf(typeof(WaveHeader));
+        readonly IntPtr[] buffers = new IntPtr[Buffers]; // each a header with its samples behind it
+        readonly List<short> samples = new List<short>();
+        IntPtr mic;
+        int next;
+        DateTime heard; // when something last arrived
+
+        public bool On { get { return mic != IntPtr.Zero; } }
+        public double Seconds { get { return samples.Count / (double)Rate; } }
+        /// The loudest of the last tenth of a second, 0 to 1.
+        public double Level { get; private set; }
+        /// The microphone went away while it recorded, like one that was unplugged.
+        public bool Lost { get; private set; }
+
+        /// Null if it records, otherwise why not.
+        public string Start()
+        {
+            Stop();
+            samples.Clear();
+            Level = 0;
+            Lost = false;
+            next = 0;
+            heard = DateTime.UtcNow;
+            var f = new WaveFormat { Tag = 1, Channels = 1, PerSecond = Rate, BytesPerSecond = Rate * 2, Align = 2, Bits = 16 };
+            int e = waveInOpen(out mic, 0xFFFFFFFF, ref f, IntPtr.Zero, IntPtr.Zero, 0); // the default one
+            if (e != 0) { mic = IntPtr.Zero; return Why(e); }
+            for (int i = 0; i < Buffers && e == 0; i++)
+            {
+                buffers[i] = Marshal.AllocHGlobal(HeaderSize + Bytes);
+                Marshal.StructureToPtr(new WaveHeader { Data = buffers[i] + HeaderSize, Length = Bytes }, buffers[i], false);
+                e = waveInPrepareHeader(mic, buffers[i], HeaderSize);
+                if (e == 0) e = waveInAddBuffer(mic, buffers[i], HeaderSize);
+            }
+            if (e == 0) e = waveInStart(mic);
+            if (e == 0) return null;
+            Stop();
+            return Why(e);
+        }
+
+        static string Why(int error)
+        {
+            if (error == 2 || error == 6) return "No microphone was found. Plug one in, or turn it on in Windows' sound settings.";
+            if (error == 4) return "Another program keeps the microphone for itself.";
+            return "The microphone didn't start (error " + error + "). Does Windows let desktop apps use it?";
+        }
+
+        /// Collects what was recorded since the last time.
+        public void Take()
+        {
+            for (int n = 0; n < Buffers && On && !Lost; n++)
+            {
+                if (!Collect()) break;
+                if (waveInAddBuffer(mic, buffers[next], HeaderSize) != 0) Lost = true;
+                next = (next + 1) % Buffers;
+            }
+            if (On && (DateTime.UtcNow - heard).TotalSeconds > 3) Lost = true; // some just stop sending
+        }
+
+        /// The next buffer, if Windows is done with it.
+        bool Collect()
+        {
+            var b = (WaveHeader)Marshal.PtrToStructure(buffers[next], typeof(WaveHeader));
+            if ((b.Flags & 1) == 0) return false;
+            var s = new short[Math.Min(b.Recorded, (uint)Bytes) / 2];
+            Marshal.Copy(b.Data, s, 0, s.Length);
+            samples.AddRange(s);
+            if (s.Length > 0) heard = DateTime.UtcNow;
+            int most = 0;
+            foreach (short x in s) most = Math.Max(most, Math.Abs((int)x));
+            Level = most / 32768.0;
+            return true;
+        }
+
+        /// Closes the microphone. Everything it recorded; nothing if it didn't.
+        public short[] Stop()
+        {
+            if (!On) return new short[0];
+            waveInReset(mic); // hands back every buffer, also the one it was filling
+            for (int i = 0; i < Buffers; i++)
+            {
+                if (buffers[next] != IntPtr.Zero && !Lost) Collect();
+                next = (next + 1) % Buffers;
+            }
+            for (int i = 0; i < Buffers; i++)
+            {
+                if (buffers[i] == IntPtr.Zero) continue;
+                waveInUnprepareHeader(mic, buffers[i], HeaderSize);
+                Marshal.FreeHGlobal(buffers[i]);
+                buffers[i] = IntPtr.Zero;
+            }
+            waveInClose(mic);
+            mic = IntPtr.Zero;
+            Level = 0;
+            var all = samples.ToArray();
+            samples.Clear();
+            return all;
+        }
+
+        public void Dispose() { Stop(); }
+
+        /// Without the quiet at both ends, so it starts right when its key is pressed. Nothing if it is all quiet.
+        public static short[] Trim(short[] s)
+        {
+            const int Step = Rate / 100, Before = 5, After = 20, Fade = Rate / 200; // steps of 10 ms: 50 ms stay before it, 200 ms after it
+            var loud = new int[s.Length / Step];
+            for (int i = 0; i < loud.Length; i++)
+                for (int k = 0; k < Step; k++) loud[i] = Math.Max(loud[i], Math.Abs((int)s[i * Step + k]));
+            int most = loud.Length == 0 ? 0 : loud.Max(), quiet = Math.Max(80, most / 32);
+            if (most < 100) return new short[0]; // 50 dB below the loudest there is: only noise, or a microphone that is off
+            int from = Math.Max(0, Array.FindIndex(loud, x => x >= quiet) - Before) * Step;
+            int last = Array.FindLastIndex(loud, x => x >= quiet) + 1 + After, to = last >= loud.Length ? s.Length : last * Step;
+            var cut = new short[to - from];
+            Array.Copy(s, from, cut, 0, cut.Length);
+            // no click where it was cut
+            for (int i = 0; i < Fade && i < cut.Length; i++)
+            {
+                cut[i] = (short)(cut[i] * i / Fade);
+                cut[cut.Length - 1 - i] = (short)(cut[cut.Length - 1 - i] * i / Fade);
+            }
+            return cut;
         }
     }
 

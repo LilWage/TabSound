@@ -229,6 +229,45 @@ namespace PartySoundboard
         }
     }
 
+    /// How loud the microphone is, while something is recorded.
+    public class Meter : Control
+    {
+        double level;
+
+        public Meter(int x, int y, int w)
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            Location = new Point(x, y);
+            Size = new Size(w, 4);
+            TabStop = false;
+            AccessibleRole = AccessibleRole.Graphic;
+            AccessibleName = "How loud the microphone is";
+        }
+
+        /// 0 to 1. It falls slowly, so short sounds can be seen too; 0 empties it at once.
+        public double Level
+        {
+            set
+            {
+                double v = value <= 0 ? 0 : Math.Max(value, level * .85);
+                if (v == level) return;
+                level = v;
+                Invalidate();
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            int W, H;
+            var g = Look.Start(e, this, out W, out H);
+            g.Clear(BackColor);
+            Look.Fill(g, Look.Box, new RectangleF(0, 0, W, H), 2);
+            // as the ear hears it: 50 dB from end to end
+            float w = level <= 0 ? 0 : W * (float)Math.Max(0, Math.Min(1, 1 + Math.Log10(level) / 2.5));
+            if (w >= H) Look.Fill(g, level > .95 ? Look.Warn : Look.GoodText, new RectangleF(0, 0, w, H), 2);
+        }
+    }
+
     /// A thin bar with a piece that moves along it: something is on its way, without knowing how far it is.
     public class Bar : Control
     {
