@@ -129,6 +129,7 @@ namespace PartySoundboard
 
         int RowAt(int y)
         {
+            y = Look.Units(y);
             int i = (y - RowTop) / RowStep;
             return y < RowTop || i > Rows ? -1 : i == 0 ? TabRow : i - 1;
         }

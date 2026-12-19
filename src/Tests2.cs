@@ -383,6 +383,130 @@ namespace PartySoundboard
             finally { Environment.SetEnvironmentVariable("PARTYSOUNDBOARD_DATA", null); }
         }
 
+        // ---- every scale that Windows offers
+
+        static readonly float[] Scales = { 1, 1.25f, 1.5f, 1.75f, 2, 2.25f, 3, 1.37f };
+
+        /// What is outside its box, or covers something else there. (A pixel is allowed: places and sizes are rounded. Labels
+        /// have an empty edge.)
+        static IEnumerable<string> Covered(Form f)
+        {
+            foreach (var box in All(f).Where(h => h.Controls.Count > 1 && !(h is Field) && WillShow(h)))
+            {
+                var kids = box.Controls.Cast<Control>().Where(c => SetToShow(c) && c.GetType() != typeof(Panel) && !(c is Label && c.Text == "")).ToArray(); int low = (int)Math.Ceiling(Look.Scale);
+                for (int i = 0; i < kids.Length; i++)
+                {
+                    var r = Rectangle.Inflate(kids[i].Bounds, -1, -low); if (!box.ClientRectangle.Contains(r)) yield return "outside: " + kids[i].GetType().Name + " " + kids[i].Text + " " + kids[i].Bounds + " in " + box.ClientSize;
+                    for (int k = i + 1; k < kids.Length; k++) if (r.IntersectsWith(Rectangle.Inflate(kids[k].Bounds, -1, -low))) yield return "overlap: " + kids[i].Text + " " + kids[i].Bounds + " / " + kids[k].Text + " " + kids[k].Bounds;
+                }
+            }
+        }
+
+        /// The page that is open, as large as it is, also if this PC's screen is smaller.
+        static void SavePage(Form f, string file)
+        {
+            using (var pic = new Bitmap(Look.Px(940), Look.Px(548), System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+            {
+                using (var g = Graphics.FromImage(pic)) g.Clear(Look.Bg);
+                foreach (var c in f.Controls.Cast<Control>().Reverse().Where(c => c.Visible)) c.DrawToBitmap(pic, c.Bounds);
+                pic.Save(file);
+            }
+        }
+
+        static bool Near(Color a, Color b) { return Math.Abs(a.R - b.R) < 3 && Math.Abs(a.G - b.G) < 3 && Math.Abs(a.B - b.B) < 3; }
+
+        static void ScaleChecks(string pictures)
+        {
+            // lines are whole pixels of one colour, not a blur over two
+            foreach (float k in Scales)
+                using (var p = new Panel { Size = new Size(200, 100) })
+                {
+                    var card = new Card(0, 0, 200, 100, "") { Outlined = true }; card.Rule(51); var field = new Field(0, 0, 200, 37); p.Controls.Add(card); p.Controls.Add(field); Look.Rescale(p, k);
+                    Ok("size at " + k, card.Width == (int)Math.Round(200 * k) && field.Box.Left == (int)Math.Round(12 * k) && Math.Abs(field.Box.Top * 2 + field.Box.Height - field.Height) <= 1 && Look.At(card) == new Rectangle(0, 0, 200, 100));
+                    foreach (var t in new[] { Tuple.Create((Control)card, new[] { Look.Sec, Look.Card, Look.Edge, Look.Card, Look.Sec }), Tuple.Create((Control)field, new[] { Look.Stroke, Look.Bg, Look.Stroke }) })
+                        using (var pic = new Bitmap(t.Item1.Width, t.Item1.Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+                        {
+                            t.Item1.DrawToBitmap(pic, new Rectangle(Point.Empty, pic.Size)); var down = new List<Color>(); int thick = 0; // down its middle
+                            for (int y = 0; y < pic.Height; y++) { Color c = pic.GetPixel(pic.Width * 3 / 4, y); if (down.Count == 0 || !Near(c, down[down.Count - 1])) down.Add(c); if (down.Count == 1) thick++; }
+                            Ok("sharp lines at " + k + ", " + t.Item1.GetType().Name + ": " + string.Join(" ", down), down.Count == t.Item2.Length && down.Zip(t.Item2, Near).All(x => x) && thick == Math.Max(1, (int)Math.Round(k - .3f)));
+                        }
+                    Look.Rescale(p, 1);
+                }
+
+            string data = Temp("scales"); Environment.SetEnvironmentVariable("PARTYSOUNDBOARD_DATA", data);
+            try
+            {
+                File.WriteAllText(Path.Combine(data, "PartySoundboard.ini"), "name=Ann\r\nvolume=0"); const string code = "K7Q2-M9XD-4PTW";
+                var f = new MainForm(new[] { "--local" }); f.Show(); PumpFor(200); string first = Places(f), before = null;
+                Action<string> look = what =>
+                {
+                    foreach (float k in Scales)
+                    {
+                        f.Rescale(k); string at = (int)Math.Round(k * 100) + "%, " + what;
+                        for (int i = 0; i < 3; i++)
+                        {
+                            f.ShowPage(i); PumpFor(30); foreach (var t in TooLong(f)) Ok("text fits (" + at + ", page " + i + "): " + t, false); foreach (var t in Covered(f)) Ok(at + ", page " + i + ", " + t, false);
+                            if (pictures != null && (i == 0 || what == "room") && k <= 2) SavePage(f, Path.Combine(pictures, (what == "room" ? new[] { "room", "sounds", "settings" }[i] : "start") + " " + (int)Math.Round(k * 100) + ".png"));
+                        }
+                    }
+                    f.Rescale(1); f.ShowPage(0);
+                };
+                look("start"); Ok("back at 100%, everything is where it was", Places(f) == first);
+                f.JoinRoom(new Room(code)); var ben = new Giver("Ben", "memory", false); var chris = new Giver("Chris", "memory", true); ben.Net.Join(new Room(code)); chris.Net.Join(new Room(code));
+                Ok("friends for the pictures", PumpUntil(() => f.List.Rows.Length == 3 && f.List.Rows.Any(r => r[1].StartsWith("direct")), 10000)); chris.Net.SetMine(new[] { chris.Add("drum roll", Tone(1234, 2000)) });
+                ben.Net.Play(); PumpFor(500); f.Press(Combo.Tab); Ok("a question for the pictures: " + f.OfferText, PumpUntil(() => f.OfferText.StartsWith("Chris: drum roll"), 10000)); PumpFor(300); before = Places(f);
+                look("room"); Ok("back at 100% in a room", Places(f) == before);
+                // what Windows sends when the window comes to another screen, and back
+                var to = Marshal.AllocHGlobal(16); Marshal.Copy(new[] { 30, 40, 970, 630 }, 0, to, 4);
+                SendMessageW(f.Handle, 0x2E0, (IntPtr)(144 | 144 << 16), to); float there = Look.Scale; var place = f.Location; SendMessageW(f.Handle, 0x2E0, (IntPtr)(96 | 96 << 16), to); Marshal.FreeHGlobal(to);
+                Ok("another screen: " + there + " at " + place, there >= 1 && there <= 1.5f && place == new Point(30, 40) && Look.Scale == 1 && Places(f) == before);
+                f.LeaveRoom(); f.Close(); PumpFor(50); ben.Net.Dispose(); chris.Net.Dispose();
+                var g = new MainForm(new[] { "--local", "--scale", "1.5" }); g.Show(); PumpFor(100); Ok("--scale", Look.Scale == 1.5f && Look.At(g.List.Parent) == new Rectangle(16, 132, 565, 214) && g.List.Parent.Bounds == new Rectangle(24, 198, 848, 321)); g.Rescale(1); g.Close(); PumpFor(50);
+            }
+            catch (Exception ex) { Ok("the window at every scale: " + ex, false); }
+            finally { Environment.SetEnvironmentVariable("PARTYSOUNDBOARD_DATA", null); Look.Rescale(new Panel(), 1); }
+        }
+
+        [DllImport("shcore.dll")] static extern int GetProcessDpiAwareness(IntPtr process, out int how);
+
+        /// The program itself, as built: Windows leaves its window alone instead of enlarging a picture of it.
+        static void ProgramChecks(string pictures)
+        {
+            string exe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "PartySoundboard.exe"), data = Temp("program"), pic = Path.Combine(data, "window.png"); if (!File.Exists(exe)) { Console.WriteLine("  (PartySoundboard.exe isn't built: not checked)"); return; }
+            Environment.SetEnvironmentVariable("PARTYSOUNDBOARD_DATA", data);
+            try
+            {
+                var p = System.Diagnostics.Process.Start(exe, "--local --allow-second --screenshot \"" + pic + "\""); int how = -1; Wait(() => { try { return p.HasExited || (GetProcessDpiAwareness(p.Handle, out how) == 0 && how > 0); } catch (DllNotFoundException) { how = 2; return true; } }, 5000);
+                Ok("draws at the scale of its screen itself: " + how, how == 2); Ok("takes its picture", p.WaitForExit(20000) && File.Exists(pic)); if (!p.HasExited) p.Kill(); if (pictures != null && File.Exists(pic)) File.Copy(pic, Path.Combine(pictures, "program.png"), true);
+            }
+            finally { Environment.SetEnvironmentVariable("PARTYSOUNDBOARD_DATA", null); }
+        }
+
+        /// The same words drawn in every way that Windows offers, to compare by eye.
+        static void TextSamples(string file)
+        {
+            string[] ways = { "AntiAlias, None", "AntiAlias, Half", "AntiAlias, contrast 0", "AntiAlias, contrast 12", "AntiAliasGridFit", "ClearType", "TextRenderer", "path", "path, bolder" };
+            var fonts = new[] { Look.Body(9f), Look.Body(9.75f), Look.Bold(9.75f), Look.Body(12.1875f), Look.Body(14.625f), Look.Body(19.5f) }; const string say = "Everyone hears it: Press Tab, K7Q2 illicit million 123";
+            using (var pic = new Bitmap(860, 30 * ways.Length * fonts.Length, System.Drawing.Imaging.PixelFormat.Format24bppRgb)) using (var g = Graphics.FromImage(pic)) using (var b = new SolidBrush(Look.Fg)) using (var whole = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip | StringFormatFlags.MeasureTrailingSpaces })
+            {
+                g.Clear(Look.Card); int y = 0;
+                foreach (var f in fonts) for (int i = 0; i < ways.Length; i++, y += 30)
+                {
+                    g.ResetTransform(); g.PixelOffsetMode = i == 1 ? System.Drawing.Drawing2D.PixelOffsetMode.Half : System.Drawing.Drawing2D.PixelOffsetMode.None; g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias; g.TextContrast = i == 2 ? 0 : i == 3 ? 12 : 4;
+                    g.TextRenderingHint = i == 4 ? TextRenderingHint.AntiAliasGridFit : i == 5 || i == 6 ? TextRenderingHint.ClearTypeGridFit : TextRenderingHint.AntiAlias;
+                    if (i == 6) TextRenderer.DrawText(g, say, f, new Point(170, y + 3), Look.Fg, Look.Card, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                    else if (i >= 7) using (var p = new System.Drawing.Drawing2D.GraphicsPath())
+                    {
+                        g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half; float up = f.Size * f.FontFamily.GetCellAscent(f.Style) / f.FontFamily.GetEmHeight(f.Style);
+                        p.AddString(say, f.FontFamily, (int)f.Style, f.Size, new PointF(170, (float)Math.Round(y + 3 + up) - up), whole); g.FillPath(b, p); if (i == 8) using (var pen = new Pen(Look.Fg, .2f)) g.DrawPath(pen, p);
+                    }
+                    else { float up = f.Size * f.FontFamily.GetCellAscent(f.Style) / f.FontFamily.GetEmHeight(f.Style); g.DrawString(say, f, b, 170, (float)Math.Round(y + 3 + up) - up, whole); }
+                    g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.None; g.TextRenderingHint = TextRenderingHint.AntiAlias; g.DrawString(ways[i], f.Size < 13 ? f : Look.Body(9f), b, 4, y + 4);
+                }
+                pic.Save(file);
+            }
+        }
+
         /// What a review of v2.0 found.
         static void ReviewChecks()
         {
@@ -491,9 +615,9 @@ namespace PartySoundboard
                 var l = c as Label; var b = c as Button; var r = b as RoundButton;
                 if (!Shown(c) || c.Text == "" || (l != null && (l.AutoSize || l.AutoEllipsis)) || (b != null && b.AutoEllipsis) || (l == null && b == null) || c is RailButton) continue;
                 if (r != null && (r.Kind == RoundButton.Kinds.Play || r.Kind == RoundButton.Kinds.Clear || r.Kind == RoundButton.Kinds.Reset)) continue; // only a symbol
-                var font = c.Font; int pitch = Look.Pitch(font), room = c.Width - (l != null ? 2 * Look.Inset(font) : r != null && r.Icon != null ? 16 + 21 : 16);
-                var lines = Look.Wrap(c.Text, font, room, l != null && l.Height >= 2 * pitch ? 99 : 1); int w; using (var g = c.CreateGraphics()) w = lines.Max(x => Look.Width(g, x, font));
-                if (w > room || lines.Count * pitch > c.Height + 2) yield return c.Text + " (" + w + " by " + lines.Count * pitch + " in " + room + " by " + c.Height + ")";
+                var font = c.Font; int pitch = Look.Pitch(font), room = Look.Units(c.Width) - (l != null ? 2 * Look.Inset(font) : r != null && r.Icon != null ? 16 + 21 : 16);
+                var lines = Look.Wrap(c.Text, font, room, l != null && Look.Units(l.Height) >= 2 * pitch ? 99 : 1); int w; using (var g = c.CreateGraphics()) w = lines.Max(x => Look.Width(g, x, font));
+                if (w > room || lines.Count * pitch > Look.Units(c.Height) + 2) yield return c.Text + " (" + w + " by " + lines.Count * pitch + " in " + room + " by " + c.Height + ")";
             }
         }
 

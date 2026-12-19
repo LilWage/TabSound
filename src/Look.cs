@@ -8,6 +8,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -106,11 +107,115 @@ namespace PartySoundboard
             return (Math.Max(x, y) + 0.05) / (Math.Min(x, y) + 0.05);
         }
 
+        // ---- the size of everything
+
+        // Places, sizes and fonts are written in units: pixels of a screen whose scale in Windows is 100%. Scale is how many
+        // pixels of the window's own screen one unit takes, like 1.5. Everything is drawn in those pixels, so text, lines and
+        // symbols are as sharp at 125% or 200% as at 100%. (Otherwise Windows makes a picture of the window larger: blurred.)
+        static float scale = 1;
+        public static float Scale { get { return scale; } }
+
+        public static int Px(float units) { return (int)Math.Round(units * scale); }
+        public static Rectangle Px(Rectangle r) { return new Rectangle(Px(r.X), Px(r.Y), Px(r.Width), Px(r.Height)); }
+        public static int Units(int px) { return (int)Math.Round(px / scale); }
+
+        class Place { public Rectangle At; }
+        static readonly ConditionalWeakTable<Control, Place> places = new ConditionalWeakTable<Control, Place>();
+
+        /// Where a control is, in units.
+        public static Rectangle At(Control c) { Place p; return places.TryGetValue(c, out p) ? p.At : c.Bounds; }
+
+        /// Puts a control there.
+        public static void Put(Control c, Rectangle units) { places.GetOrCreateValue(c).At = units; Lay(c); }
+
+        static void Lay(Control c)
+        {
+            var r = At(c);
+            if (c is Words && c.AutoSize) { c.Location = new Point(Px(r.X), Px(r.Y)); c.Size = c.GetPreferredSize(Size.Empty); }
+            else c.Bounds = Px(r);
+            var field = c as Field;
+            if (field != null) field.Suit();
+        }
+
+        /// Everything in there for another scale. It starts from the units each time, so going back and forth changes nothing.
+        public static void Rescale(Control root, float to)
+        {
+            var all = Inside(root).ToList();
+            foreach (var c in all) { Place p; if (!places.TryGetValue(c, out p)) places.GetOrCreateValue(c).At = c.Bounds; }
+            scale = to;
+            foreach (var c in all) Lay(c);
+        }
+
+        static IEnumerable<Control> Inside(Control c)
+        {
+            foreach (Control x in c.Controls)
+            {
+                yield return x;
+                if (!(x is Field)) foreach (var y in Inside(x)) yield return y; // a field places its text box itself
+            }
+        }
+
+        [DllImport("user32.dll")]
+        static extern int GetDpiForWindow(IntPtr w);
+
+        /// 96 for 100%, 144 for 150%: what Windows is set to for the screen the window is on.
+        public static int Dpi(Control c)
+        {
+            try { int dpi = GetDpiForWindow(c.Handle); if (dpi > 0) return dpi; }
+            catch (EntryPointNotFoundException) { } // before Windows 10 1607
+            using (var g = c.CreateGraphics()) return (int)Math.Round(g.DpiY);
+        }
+
+        /// Every control begins to draw with this: from here on in units, with smooth edges. w and h are its size in them.
+        public static Graphics Start(PaintEventArgs e, Control c, out int w, out int h)
+        {
+            var g = e.Graphics;
+            w = Math.Max(1, Units(c.Width));
+            h = Math.Max(1, Units(c.Height));
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.Half; // whole numbers are the edges of pixels, not their middles
+            if (c.Width > 0 && c.Height > 0) g.ScaleTransform((float)c.Width / w, (float)c.Height / h);
+            return g;
+        }
+
+        /// r in pixels, its edges moved to the nearest whole ones. At 100% they are where they should be already.
+        static RectangleF Whole(Matrix m, RectangleF r)
+        {
+            float[] e = m.Elements;
+            if (scale == 1) { r.Offset(e[4], e[5]); return r; }
+            return RectangleF.FromLTRB((float)Math.Round(r.Left * e[0] + e[4]), (float)Math.Round(r.Top * e[3] + e[5]), (float)Math.Round(r.Right * e[0] + e[4]), (float)Math.Round(r.Bottom * e[3] + e[5]));
+        }
+
+        /// Draws something in pixels.
+        static void InPixels(Graphics g, Action<Matrix> draw)
+        {
+            using (var was = g.Transform)
+            {
+                g.ResetTransform();
+                try { draw(was); }
+                finally { g.Transform = was; }
+            }
+        }
+
         // ---- text
 
-        public static Font Body(float size) { return new Font("Segoe UI", size); }
-        public static Font Bold(float size) { return new Font("Segoe UI Semibold", size); }
-        public static Font Mono(float size, bool bold) { return new Font("Consolas", size, bold ? FontStyle.Bold : FontStyle.Regular); }
+        // in pixels of a screen at 100%: size is in points, as everywhere in Windows
+        static Font Make(string name, float size, FontStyle style) { return new Font(name, size * 96 / 72, style, GraphicsUnit.Pixel); }
+        public static Font Body(float size) { return Make("Segoe UI", size, FontStyle.Regular); }
+        public static Font Bold(float size) { return Make("Segoe UI Semibold", size, FontStyle.Regular); }
+        public static Font Mono(float size, bool bold) { return Make("Consolas", size, bold ? FontStyle.Bold : FontStyle.Regular); }
+
+        static readonly Dictionary<string, Font> made = new Dictionary<string, Font>();
+
+        /// f as large as the window's screen needs it.
+        public static Font Sized(Font f)
+        {
+            if (scale == 1) return f;
+            string key = f.Name + "|" + f.Style + "|" + f.Size * scale;
+            Font large;
+            if (!made.TryGetValue(key, out large)) made[key] = large = new Font(f.FontFamily, f.Size * scale, f.Style, GraphicsUnit.Pixel);
+            return large;
+        }
 
         /// Letters that are surely in the font. From, to, from, to...: Latin, Greek, Cyrillic, Vietnamese, punctuation and arrows.
         const string Letters = "\u0020\u007E\u00A0\u024F\u0386\u03CE\u0400\u04FF\u1E00\u1EFF\u2010\u2027\u202F\u203A\u20AC\u20AC\u2190\u2195";
@@ -140,7 +245,7 @@ namespace PartySoundboard
             return new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip | StringFormatFlags.MeasureTrailingSpaces, Trimming = trim };
         }
 
-        static float Up(Font f) { return f.SizeInPoints * meter.DpiY / 72 * f.FontFamily.GetCellAscent(f.Style) / f.FontFamily.GetEmHeight(f.Style); }
+        static float Up(Font f) { return f.Size * f.FontFamily.GetCellAscent(f.Style) / f.FontFamily.GetEmHeight(f.Style); }
         static float High(Font f) { return Up(f) * (1 + (float)f.FontFamily.GetCellDescent(f.Style) / f.FontFamily.GetCellAscent(f.Style)); }
 
         /// From one line of a text to the next.
@@ -150,8 +255,10 @@ namespace PartySoundboard
 
         public static int Width(Graphics g, string t, Font f)
         {
-            if (!(t ?? "").All(Has)) return TextRenderer.MeasureText(g, t, f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width;
-            return string.IsNullOrEmpty(t) ? 0 : (int)Math.Ceiling(meter.MeasureString(t, f, PointF.Empty, whole).Width);
+            if (string.IsNullOrEmpty(t)) return 0;
+            f = Sized(f);
+            float w = t.All(Has) ? meter.MeasureString(t, f, PointF.Empty, whole).Width : TextRenderer.MeasureText(g, t, f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width;
+            return (int)Math.Ceiling(w / scale);
         }
 
         /// How wide a label has to be for this text.
@@ -177,19 +284,25 @@ namespace PartySoundboard
         public static void Draw(Graphics g, string t, Font f, Rectangle r, Color c, TextFormatFlags flags)
         {
             if (string.IsNullOrEmpty(t)) return;
-            g.TextRenderingHint = TextRenderingHint.AntiAlias;
-            if (!t.All(Has)) { TextRenderer.DrawText(g, t, f, r, c, flags); return; } // finds the letters in other fonts; goes by the hint too
-            float w = meter.MeasureString(t, f, PointF.Empty, whole).Width, up = Up(f), high = High(f), x = r.X, y = r.Y;
-            bool tooLong = w > r.Width + .5f && (flags & TextFormatFlags.EndEllipsis) != 0;
-            if (!tooLong && (flags & TextFormatFlags.Right) != 0) x = r.Right - w;
-            else if (!tooLong && (flags & TextFormatFlags.HorizontalCenter) != 0) x = r.X + (r.Width - w) / 2;
-            if ((flags & TextFormatFlags.VerticalCenter) != 0) y += (r.Height - high) / 2;
-            y = (float)Math.Round(y + up) - up; // the letters stand on a whole pixel, so their feet are sharp
-            using (var b = new SolidBrush(c))
+            f = Sized(f);
+            InPixels(g, m =>
             {
-                if (tooLong) g.DrawString(t, f, b, new RectangleF(x, y, r.Width, high + 2), ended);
-                else g.DrawString(t, f, b, x, y, whole);
-            }
+                g.TextRenderingHint = TextRenderingHint.AntiAlias;
+                float[] e = m.Elements;
+                var box = new RectangleF(r.X * e[0] + e[4], r.Y * e[3] + e[5], r.Width * e[0], r.Height * e[3]);
+                if (!t.All(Has)) { TextRenderer.DrawText(g, t, f, Rectangle.Round(box), c, flags); return; } // finds the letters in other fonts; goes by the hint too
+                float w = meter.MeasureString(t, f, PointF.Empty, whole).Width, up = Up(f), high = High(f), x = box.X, y = box.Y;
+                bool tooLong = w > box.Width + 1 && (flags & TextFormatFlags.EndEllipsis) != 0;
+                if (!tooLong && (flags & TextFormatFlags.Right) != 0) x = box.Right - w;
+                else if (!tooLong && (flags & TextFormatFlags.HorizontalCenter) != 0) x = box.X + (box.Width - w) / 2;
+                if ((flags & TextFormatFlags.VerticalCenter) != 0) y += (box.Height - high) / 2;
+                y = (float)Math.Round(y + up) - up; // the letters stand on a whole pixel, so their feet are sharp
+                using (var b = new SolidBrush(c))
+                {
+                    if (tooLong) g.DrawString(t, f, b, new RectangleF(x, y, box.Width, high + 2), ended);
+                    else g.DrawString(t, f, b, x, y, whole);
+                }
+            });
         }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -299,20 +412,43 @@ namespace PartySoundboard
 
         public static void Fill(Graphics g, Color c, RectangleF r, float radius)
         {
-            using (var p = Round(r, radius))
-            using (var b = new SolidBrush(c))
-                g.FillPath(b, p);
+            InPixels(g, m =>
+            {
+                using (var p = Round(Whole(m, r), radius * scale))
+                using (var b = new SolidBrush(c))
+                    g.FillPath(b, p);
+            });
         }
+
+        /// A line between rows or columns: as thin as it is sharp on this screen. w or h is 1.
+        public static void Thin(Graphics g, Color c, float x, float y, float w, float h)
+        {
+            InPixels(g, m =>
+            {
+                var r = Whole(m, new RectangleF(x, y, w, h));
+                if (h == 1) r.Height = Thickness(1); else r.Width = Thickness(1);
+                using (var b = new SolidBrush(c)) g.FillRectangle(b, r);
+            });
+        }
+
+        /// Of a line, in whole pixels if it is more than one: 1 at 125% and 150%, 2 at 200%.
+        static float Thickness(float units) { return scale == 1 ? units : Math.Max(1, (float)Math.Round(units * scale - .3f)); }
 
         /// A line around r; r is where the middle of the line goes.
         public static void Outline(Graphics g, Color c, float width, RectangleF r, float radius, bool dashed)
         {
-            using (var p = Round(r, radius))
-            using (var pen = new Pen(c, width))
+            InPixels(g, m =>
             {
-                if (dashed) pen.DashPattern = new[] { 3f, 2.5f };
-                g.DrawPath(pen, p);
-            }
+                // its outer edge goes on whole pixels
+                float thick = Thickness(width);
+                var middle = RectangleF.Inflate(Whole(m, RectangleF.Inflate(r, width / 2, width / 2)), -thick / 2, -thick / 2);
+                using (var p = Round(middle, radius * scale))
+                using (var pen = new Pen(c, thick))
+                {
+                    if (dashed) pen.DashPattern = new[] { 3 * width * scale / thick, 2.5f * width * scale / thick };
+                    g.DrawPath(pen, p);
+                }
+            });
         }
 
         /// The ring that shows where the keyboard is. Only drawn after the keyboard was used, as Windows does.
@@ -442,20 +578,22 @@ namespace PartySoundboard
     {
         public override Size GetPreferredSize(Size room)
         {
-            return AutoSize ? new Size(Look.Need(Text, Font), Look.Pitch(Font)) : base.GetPreferredSize(room);
+            return AutoSize ? new Size((int)Math.Ceiling(Look.Need(Text, Font) * Look.Scale), (int)Math.Ceiling(Look.Pitch(Font) * Look.Scale)) : base.GetPreferredSize(room);
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            int pitch = Look.Pitch(Font), inset = Look.Inset(Font), w = Width - 2 * inset;
-            var lines = Look.Wrap(Text, Font, w, Math.Max(1, Height / pitch));
+            int W, H;
+            var g = Look.Start(e, this, out W, out H);
+            int pitch = Look.Pitch(Font), inset = Look.Inset(Font), w = W - 2 * inset;
+            var lines = Look.Wrap(Text, Font, w, Math.Max(1, H / pitch));
             bool middle = TextAlign == ContentAlignment.MiddleLeft || TextAlign == ContentAlignment.MiddleRight;
             var flags = TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter
                 | (TextAlign == ContentAlignment.MiddleRight ? TextFormatFlags.Right : 0);
-            int y = middle ? (Height - lines.Count * pitch) / 2 : 0;
+            int y = middle ? (H - lines.Count * pitch) / 2 : 0;
             foreach (string line in lines)
             {
-                Look.Draw(e.Graphics, line, Font, new Rectangle(inset, y, w, pitch), ForeColor, flags);
+                Look.Draw(g, line, Font, new Rectangle(inset, y, w, pitch), ForeColor, flags);
                 y += pitch;
             }
         }
@@ -536,13 +674,13 @@ namespace PartySoundboard
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaintBackground(e); // what is behind the round corners
-            var g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            if (kind == Kinds.Key) { PaintKey(g); return; }
-            if (kind == Kinds.Play || kind == Kinds.Clear || kind == Kinds.Reset) { PaintSymbol(g); return; }
+            int W, H;
+            var g = Look.Start(e, this, out W, out H);
+            if (kind == Kinds.Key) { PaintKey(g, W, H); return; }
+            if (kind == Kinds.Play || kind == Kinds.Clear || kind == Kinds.Reset) { PaintSymbol(g, W, H); return; }
 
-            var all = new RectangleF(0, 0, Width, Height);
-            var r = new RectangleF(0.5f, 0.5f, Width - 1, Height - 1);
+            var all = new RectangleF(0, 0, W, H);
+            var r = new RectangleF(0.5f, 0.5f, W - 1, H - 1);
             bool on = Enabled;
             Color text = !on ? Look.Faint : strong ? Look.Ink : ForeColor;
             if (empty && !lit)
@@ -574,24 +712,24 @@ namespace PartySoundboard
             int pad = left ? 10 : 8, iconW = icon != null ? 14 + 7 : 0;
             int textW = Look.Width(g, Text, Font);
             int noteW = note != "" ? Look.Width(g, note, small) + 8 : 0;
-            int room = Width - 2 * pad - iconW;
-            int x = left ? pad : Math.Max(pad, (Width - iconW - Math.Min(room, textW)) / 2);
-            if (icon != null) { Look.Icon(g, icon, text, x, (Height - 14) / 2f, 14); x += iconW; }
+            int room = W - 2 * pad - iconW;
+            int x = left ? pad : Math.Max(pad, (W - iconW - Math.Min(room, textW)) / 2);
+            if (icon != null) { Look.Icon(g, icon, text, x, (H - 14) / 2f, 14); x += iconW; }
             int w = Math.Min(textW, room);
             clipped = textW > room;
-            Look.Draw(g, Text, Font, new Rectangle(x, 0, w + 1, Height), text, Look.OneLine | (AutoEllipsis ? 0 : TextFormatFlags.EndEllipsis));
-            if (noteW > 0 && x + w + 8 < Width - pad)
-                Look.Draw(g, note, small, new Rectangle(x + w + 8, 0, Width - pad - (x + w + 8), Height), on ? Look.Dim : Look.Faint, Look.OneLine);
+            Look.Draw(g, Text, Font, new Rectangle(x, 0, w + 1, H), text, Look.OneLine | (AutoEllipsis ? 0 : TextFormatFlags.EndEllipsis));
+            if (noteW > 0 && x + w + 8 < W - pad)
+                Look.Draw(g, note, small, new Rectangle(x + w + 8, 0, W - pad - (x + w + 8), H), on ? Look.Dim : Look.Faint, Look.OneLine);
 
-            if (Focused && ShowFocusCues) Look.Focus(g, strong ? Look.Head : Look.Acc, new RectangleF(1.5f, 1.5f, Width - 3, Height - 3), Look.Radius - 1);
+            if (Focused && ShowFocusCues) Look.Focus(g, strong ? Look.Head : Look.Acc, new RectangleF(1.5f, 1.5f, W - 3, H - 3), Look.Radius - 1);
         }
 
         /// A key: as wide as its name, black with an edge and a darker bottom, like a key cap.
-        void PaintKey(Graphics g)
+        void PaintKey(Graphics g, int W, int H)
         {
             bool on = Enabled;
             int textW = Look.Width(g, Text, Font);
-            float w = Math.Min(Width - 1, Math.Max(40, textW + 14)), h = Math.Min(Height - 2, 26), y = (Height - h) / 2f;
+            float w = Math.Min(W - 1, Math.Max(40, textW + 14)), h = Math.Min(H - 2, 26), y = (H - h) / 2f;
             var chip = new RectangleF(0.5f, y + 0.5f, w - 1, h - 1);
             Color text = !on ? Look.Faint : ForeColor;
             if (empty && !lit)
@@ -614,21 +752,21 @@ namespace PartySoundboard
             }
             Look.Draw(g, Text, Font, new Rectangle(0, (int)y + (down ? 1 : 0), (int)w, (int)h - 1), text,
                 TextFormatFlags.HorizontalCenter | Look.OneLine);
-            clipped = textW + 14 > Width;
-            if (note != "") Look.Draw(g, note, small, new Rectangle((int)w + 10, 0, Width - (int)w - 10, Height), Look.Dim, Look.OneLine);
+            clipped = textW + 14 > W;
+            if (note != "") Look.Draw(g, note, small, new Rectangle((int)w + 10, 0, W - (int)w - 10, H), Look.Dim, Look.OneLine);
             if (Focused && ShowFocusCues) Look.Focus(g, Look.Acc, RectangleF.Inflate(chip, 2.5f, 2.5f), 8);
         }
 
         /// ▶, a bin or ↺: only a symbol, with a round light under the mouse.
-        void PaintSymbol(Graphics g)
+        void PaintSymbol(Graphics g, int W, int H)
         {
             bool on = Enabled, bad = kind == Kinds.Clear;
-            var r = new RectangleF(0, 0, Width, Height);
+            var r = new RectangleF(0, 0, W, H);
             if (on && (over || down)) Look.Fill(g, bad ? Look.BadSoft : Look.RowHover, r, Look.Radius);
             Color c = !on ? Look.Faint : over && bad ? Look.Bad : over ? Look.Head : Look.Soft;
             float size = (kind == Kinds.Play ? 14 : 16) * (down ? .88f : 1);
-            Look.Icon(g, kind == Kinds.Play ? "play" : bad ? "trash" : "reset", c, (Width - size) / 2f, (Height - size) / 2f, size);
-            if (Focused && ShowFocusCues) Look.Focus(g, Look.Acc, new RectangleF(1.5f, 1.5f, Width - 3, Height - 3), Look.Radius - 1);
+            Look.Icon(g, kind == Kinds.Play ? "play" : bad ? "trash" : "reset", c, (W - size) / 2f, (H - size) / 2f, size);
+            if (Focused && ShowFocusCues) Look.Focus(g, Look.Acc, new RectangleF(1.5f, 1.5f, W - 3, H - 3), Look.Radius - 1);
         }
     }
 
@@ -674,15 +812,15 @@ namespace PartySoundboard
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g = e.Graphics;
+            int W, H;
+            var g = Look.Start(e, this, out W, out H);
             g.Clear(BackColor);
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            var track = new RectangleF(Width - 12 - TrackW, (Height - TrackH) / 2f, TrackW, TrackH);
+            var track = new RectangleF(W - 12 - TrackW, (H - TrackH) / 2f, TrackW, TrackH);
             Switch(g, track, Checked, over);
             if (Focused && ShowFocusCues) Look.Focus(g, Look.Acc, RectangleF.Inflate(track, 3, 3), TrackH / 2f + 3);
-            int textW = Width - TrackW - 36;
+            int textW = W - TrackW - 36;
             Color c = Enabled ? ForeColor : Look.Faint;
-            if (note == "") { Look.Draw(g, Text, Font, new Rectangle(12, 0, textW, Height), c, Look.OneLine); return; }
+            if (note == "") { Look.Draw(g, Text, Font, new Rectangle(12, 0, textW, H), c, Look.OneLine); return; }
             Look.Draw(g, Text, Font, new Rectangle(12, 9, textW, 20), c, Look.OneLine);
             Look.Draw(g, note, small, new Rectangle(12, 29, textW, 18), Look.Dim, Look.OneLine);
         }
@@ -692,6 +830,7 @@ namespace PartySoundboard
     public class Field : Control
     {
         public readonly TextBox Box;
+        Font letters = Look.Body(10.5f);
         bool over;
 
         public Field(int x, int y, int w, int h)
@@ -702,16 +841,25 @@ namespace PartySoundboard
             Location = new Point(x, y);
             Size = new Size(w, h);
             Cursor = Cursors.IBeam;
-            Box = new TextBox { BorderStyle = BorderStyle.None, BackColor = Look.Bg, ForeColor = Look.Head, Font = Look.Body(10.5f) };
+            Box = new TextBox { BorderStyle = BorderStyle.None, BackColor = Look.Bg, ForeColor = Look.Head };
             Look.Smooth(Box);
-            Box.Location = new Point(12, (h - Box.Height) / 2);
-            Box.Width = w - 24;
-            Box.SizeChanged += (s, e) => Box.Top = (Height - Box.Height) / 2; // another font
+            Suit();
             Box.GotFocus += (s, e) => Invalidate();
             Box.LostFocus += (s, e) => Invalidate();
             Box.MouseEnter += (s, e) => Hover(true);
             Box.MouseLeave += (s, e) => Hover(false);
             Controls.Add(Box);
+        }
+
+        /// The font of what is typed.
+        public Font Letters { set { letters = value; Suit(); } }
+
+        /// The text box goes into the middle of the frame.
+        public void Suit()
+        {
+            Box.Font = Look.Sized(letters);
+            Box.Width = Width - 2 * Look.Px(12);
+            Box.Location = new Point(Look.Px(12), (Height - Box.Height) / 2);
         }
 
         void Hover(bool on) { if (over != on) { over = on; Invalidate(); } }
@@ -722,12 +870,12 @@ namespace PartySoundboard
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g = e.Graphics;
+            int W, H;
+            var g = Look.Start(e, this, out W, out H);
             g.Clear(BackColor);
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            Look.Fill(g, Look.Bg, new RectangleF(0, 0, Width, Height), Look.Radius);
-            if (Box.Focused) Look.Outline(g, Look.Acc, 2, new RectangleF(1, 1, Width - 2, Height - 2), Look.Radius - .5f, false);
-            else Look.Outline(g, over ? Look.Off : Look.Stroke, 1, new RectangleF(0.5f, 0.5f, Width - 1, Height - 1), Look.Radius, false);
+            Look.Fill(g, Look.Bg, new RectangleF(0, 0, W, H), Look.Radius);
+            if (Box.Focused) Look.Outline(g, Look.Acc, 2, new RectangleF(1, 1, W - 2, H - 2), Look.Radius - .5f, false);
+            else Look.Outline(g, over ? Look.Off : Look.Stroke, 1, new RectangleF(0.5f, 0.5f, W - 1, H - 1), Look.Radius, false);
         }
     }
 
@@ -755,25 +903,28 @@ namespace PartySoundboard
         }
 
         public string Title { get { return title; } set { if (title != value) { title = value; Invalidate(); } } }
-        public string Aside { get { return aside; } set { if (aside != value) { aside = value; Invalidate(new Rectangle(Width / 2, 0, Width / 2, 32)); } } }
+        public string Aside { get { return aside; } set { if (aside != value) { aside = value; Invalidate(new Rectangle(Width / 2, 0, Width / 2 + 1, Look.Px(32))); } } }
 
         public void Rule(int y) { Rules.Add(new Rectangle(12, y, Width - 24, 1)); }
 
         protected override void OnPaintBackground(PaintEventArgs e)
         {
-            var g = e.Graphics;
+            var before = e.Graphics.Save();
+            int W, H;
+            var g = Look.Start(e, this, out W, out H);
             g.Clear(Parent != null ? Parent.BackColor : Look.Bg);
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            Look.Fill(g, BackColor, new RectangleF(0, 0, Width, Height), Look.CardRadius);
-            if (Outlined) Look.Outline(g, Look.Sec, 1, new RectangleF(0.5f, 0.5f, Width - 1, Height - 1), Look.CardRadius, false);
-            using (var b = new SolidBrush(Look.Edge)) foreach (var r in Rules) g.FillRectangle(b, r);
+            Look.Fill(g, BackColor, new RectangleF(0, 0, W, H), Look.CardRadius);
+            if (Outlined) Look.Outline(g, Look.Sec, 1, new RectangleF(0.5f, 0.5f, W - 1, H - 1), Look.CardRadius, false);
+            foreach (var r in Rules) Look.Thin(g, Look.Edge, r.X, r.Y, r.Width, r.Height);
+            g.Restore(before); // what is drawn on it calls Start itself
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g = e.Graphics;
-            if (title != "") Look.Draw(g, title, h2, new Rectangle(TitleX, 8, Width - TitleX - 12, 22), Look.Head, Look.OneLine);
-            if (aside != "") Look.Draw(g, aside, small, new Rectangle(Width / 2, 9, Width / 2 - 12, 20), Look.Dim, Look.OneLine | TextFormatFlags.Right);
+            int W, H;
+            var g = Look.Start(e, this, out W, out H);
+            if (title != "") Look.Draw(g, title, h2, new Rectangle(TitleX, 8, W - TitleX - 12, 22), Look.Head, Look.OneLine);
+            if (aside != "") Look.Draw(g, aside, small, new Rectangle(W / 2, 9, W / 2 - 12, 20), Look.Dim, Look.OneLine | TextFormatFlags.Right);
             base.OnPaint(e); // what the window draws on it itself
         }
     }
@@ -793,15 +944,13 @@ namespace PartySoundboard
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g = e.Graphics;
+            int W, H;
+            var g = Look.Start(e, this, out W, out H);
             g.Clear(BackColor);
-            int tw = Text == "" ? 0 : Look.Width(g, Text, Font) + 20, y = Height / 2;
-            using (var b = new SolidBrush(Look.Edge))
-            {
-                g.FillRectangle(b, 0, y, (Width - tw) / 2, 1);
-                g.FillRectangle(b, (Width + tw) / 2, y, Width - (Width + tw) / 2, 1);
-            }
-            if (tw > 0) Look.Draw(g, Text, Font, new Rectangle(0, 0, Width, Height), Look.Dim, Look.OneLine | TextFormatFlags.HorizontalCenter);
+            int tw = Text == "" ? 0 : Look.Width(g, Text, Font) + 20, y = H / 2;
+            Look.Thin(g, Look.Edge, 0, y, (W - tw) / 2, 1);
+            if (tw > 0) Look.Thin(g, Look.Edge, (W + tw) / 2, y, W - (W + tw) / 2, 1);
+            if (tw > 0) Look.Draw(g, Text, Font, new Rectangle(0, 0, W, H), Look.Dim, Look.OneLine | TextFormatFlags.HorizontalCenter);
         }
     }
 
@@ -830,10 +979,10 @@ namespace PartySoundboard
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g = e.Graphics;
+            int W, H;
+            var g = Look.Start(e, this, out W, out H);
             g.Clear(BackColor);
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            float c = Width / 2f, r = 11;
+            float c = W / 2f, r = 11;
             using (var round = new GraphicsPath())
             {
                 round.AddEllipse(c - r, c - r, 2 * r, 2 * r);
@@ -844,7 +993,7 @@ namespace PartySoundboard
             }
             if (Checked) using (var p = new Pen(Look.Head, 2)) g.DrawEllipse(p, c - r - 3.5f, c - r - 3.5f, 2 * r + 7, 2 * r + 7);
             else if (over) using (var p = new Pen(Look.Off, 1.5f)) g.DrawEllipse(p, c - r - 3.5f, c - r - 3.5f, 2 * r + 7, 2 * r + 7);
-            if (Focused && ShowFocusCues) using (var p = new Pen(Look.Acc, 2)) g.DrawEllipse(p, 1, 1, Width - 2, Height - 2);
+            if (Focused && ShowFocusCues) using (var p = new Pen(Look.Acc, 2)) g.DrawEllipse(p, 1, 1, W - 2, H - 2);
         }
     }
 
@@ -897,27 +1046,25 @@ namespace PartySoundboard
                 if (me == value) return;
                 me = value;
                 tip.SetToolTip(this, me == "" ? "No name yet: set it in Settings" : me + ", that's you");
-                Invalidate(Avatar);
+                Invalidate(); // the picture at the foot
             }
         }
 
-        Rectangle Avatar { get { return new Rectangle(17, Height - 44, 30, 30); } }
-
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g = e.Graphics;
+            int W, H;
+            var g = Look.Start(e, this, out W, out H);
             g.Clear(BackColor);
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var b = new SolidBrush(Look.Lip)) g.FillRectangle(b, Width - 1, 0, 1, Height);
+            Look.Thin(g, Look.Lip, W - 1, 0, 1, H);
             // a white mark at the edge: tall beside the page that is open, short beside the one under the mouse
             for (int i = 0; i < Pages.Count; i++)
             {
                 var p = Pages[i];
                 if (!p.On && !p.Over) continue;
                 float h = p.On ? 32 : 12;
-                Look.Fill(g, Look.Head, new RectangleF(-4, p.Top + (p.Height - h) / 2, 8, h), 4);
+                Look.Fill(g, Look.Head, new RectangleF(-4, Look.At(p).Top + (Look.At(p).Height - h) / 2, 8, h), 4);
             }
-            Look.Face(g, me == "" ? "?" : me, true, Avatar, letter);
+            Look.Face(g, me == "" ? "?" : me, true, new RectangleF(17, H - 44, 30, 30), letter);
         }
     }
 
@@ -955,19 +1102,19 @@ namespace PartySoundboard
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaintBackground(e);
-            var g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            if (on || over) Look.Fill(g, on ? Look.AccSoft : Look.RailHover, new RectangleF(0, 0, Width, Height), 12);
+            int W, H;
+            var g = Look.Start(e, this, out W, out H);
+            if (on || over) Look.Fill(g, on ? Look.AccSoft : Look.RailHover, new RectangleF(0, 0, W, H), 12);
             Color c = on || over ? Look.Head : Look.Soft;
             float s = down ? 17 : 18;
-            Look.Icon(g, icon, c, (Width - s) / 2f, 6 + (18 - s) / 2f, s);
-            Look.Draw(g, Text, font, new Rectangle(0, 26, Width, 18), c, Look.OneLine | TextFormatFlags.HorizontalCenter);
+            Look.Icon(g, icon, c, (W - s) / 2f, 6 + (18 - s) / 2f, s);
+            Look.Draw(g, Text, font, new Rectangle(0, 26, W, 18), c, Look.OneLine | TextFormatFlags.HorizontalCenter);
             if (badge)
             {
-                using (var ring = new SolidBrush(on ? Look.AccSoft : over ? Look.RailHover : Look.Bg)) g.FillEllipse(ring, Width / 2f + 4, 2, 12, 12);
-                using (var dot = new SolidBrush(Look.GoodText)) g.FillEllipse(dot, Width / 2f + 6, 4, 8, 8);
+                using (var ring = new SolidBrush(on ? Look.AccSoft : over ? Look.RailHover : Look.Bg)) g.FillEllipse(ring, W / 2f + 4, 2, 12, 12);
+                using (var dot = new SolidBrush(Look.GoodText)) g.FillEllipse(dot, W / 2f + 6, 4, 8, 8);
             }
-            if (Focused && ShowFocusCues) Look.Focus(g, Look.Acc, new RectangleF(1, 1, Width - 2, Height - 2), 11);
+            if (Focused && ShowFocusCues) Look.Focus(g, Look.Acc, new RectangleF(1, 1, W - 2, H - 2), 11);
         }
     }
 
@@ -996,14 +1143,14 @@ namespace PartySoundboard
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g = e.Graphics;
+            int W, H;
+            var g = Look.Start(e, this, out W, out H);
             g.Clear(BackColor);
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            if (over) Look.Fill(g, Look.RailHover, new RectangleF(0, 0, Width, Height), 12);
-            var track = new RectangleF((Width - 36) / 2f, 6, 36, 20);
+            if (over) Look.Fill(g, Look.RailHover, new RectangleF(0, 0, W, H), 12);
+            var track = new RectangleF((W - 36) / 2f, 6, 36, 20);
             Toggle.Switch(g, track, Checked, over);
             if (Focused && ShowFocusCues) Look.Focus(g, Look.Acc, RectangleF.Inflate(track, 3, 3), 13);
-            Look.Draw(g, Checked ? "Live" : "Off", font, new Rectangle(0, 28, Width, 18), over ? Look.Head : Look.Soft, Look.OneLine | TextFormatFlags.HorizontalCenter);
+            Look.Draw(g, Checked ? "Live" : "Off", font, new Rectangle(0, 28, W, 18), over ? Look.Head : Look.Soft, Look.OneLine | TextFormatFlags.HorizontalCenter);
         }
     }
 }

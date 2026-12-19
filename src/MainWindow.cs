@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -176,7 +177,7 @@ namespace PartySoundboard
             }
         }
 
-        void MoveTo(int x) { Value = (int)Math.Round((x - Pad) * 100.0 / Math.Max(1, Width - 2 * Pad)); }
+        void MoveTo(int x) { float pad = Pad * Look.Scale; Value = (int)Math.Round((x - pad) * 100.0 / Math.Max(1, Width - 2 * pad)); }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
@@ -226,18 +227,18 @@ namespace PartySoundboard
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g = e.Graphics;
+            int W, H;
+            var g = Look.Start(e, this, out W, out H);
             g.Clear(BackColor);
-            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             // a line in the accent colour up to a white knob, which grows a little under the mouse
-            float y = Height / 2f, x = Pad + (Width - 2 * Pad) * value / 100f, r = drag ? 7.5f : over ? 9 : 8;
+            float y = H / 2f, x = Pad + (W - 2 * Pad) * value / 100f, r = drag ? 7.5f : over ? 9 : 8;
             using (var a = new Pen(Line, 4))
             using (var b = new Pen(Accent, 4))
             using (var k = new SolidBrush(Knob))
             using (var rim = new Pen(Look.Lip, 1))
             {
                 a.StartCap = a.EndCap = b.StartCap = b.EndCap = System.Drawing.Drawing2D.LineCap.Round;
-                g.DrawLine(a, Pad, y, Width - Pad, y);
+                g.DrawLine(a, Pad, y, W - Pad, y);
                 if (value > 0) g.DrawLine(b, Pad, y, x, y);
                 g.FillEllipse(k, x - r, y - r, 2 * r, 2 * r);
                 g.DrawEllipse(rim, x - r, y - r, 2 * r, 2 * r);
@@ -274,7 +275,7 @@ namespace PartySoundboard
 
         public string[][] Rows { get { return rows; } }
         public int TopRow { get { return top; } }
-        int Visible1 { get { return Math.Max(1, (Height - HeadRow) / Row); } }
+        int Visible1 { get { return Math.Max(1, (Look.Units(Height) - HeadRow) / Row); } }
         int MaxTop { get { return Math.Max(0, rows.Length - Visible1); } }
 
         public void ShowRows(string[][] r)
@@ -298,7 +299,8 @@ namespace PartySoundboard
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            if (e.X >= Width - 12 && e.Y > HeadRow) ScrollBy(e.Y < (Height + HeadRow) / 2 ? -1 : 1); // on the bar
+            int x = Look.Units(Width - e.X), y = Look.Units(e.Y);
+            if (x <= 12 && y > HeadRow) ScrollBy(y < (Look.Units(Height) + HeadRow) / 2 ? -1 : 1); // on the bar
         }
 
         /// "direct, 18 ms" becomes Direct and 18 ms; the relay has no delay to show.
@@ -318,47 +320,46 @@ namespace PartySoundboard
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g = e.Graphics;
+            int W, H;
+            var g = Look.Start(e, this, out W, out H);
             g.Clear(BackColor);
-            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             var f = Look.OneLine;
-            int end = Width - (MaxTop > 0 ? 14 : 4), c1 = (int)(Width * .40), c2 = (int)(Width * .64), c3 = (int)(Width * .78);
+            int end = W - (MaxTop > 0 ? 14 : 4), c1 = (int)(W * .40), c2 = (int)(W * .64), c3 = (int)(W * .78);
             Look.Draw(g, "Name", small, new Rectangle(4, 0, c1 - 4, HeadRow), Look.Dim, f);
             Look.Draw(g, "Connection", small, new Rectangle(c1, 0, c2 - c1, HeadRow), Look.Dim, f);
             Look.Draw(g, "Delay", small, new Rectangle(c2, 0, c3 - c2 - 8, HeadRow), Look.Dim, f | TextFormatFlags.Right);
             Look.Draw(g, "Presses", small, new Rectangle(c3, 0, end - c3, HeadRow), Look.Dim, f | TextFormatFlags.Right);
             int most = 1;
             foreach (var t in rows) { int n; if (t.Length >= 3 && int.TryParse(t[2], out n)) most = Math.Max(most, n); }
-            using (var line = new SolidBrush(Look.Edge))
-                for (int i = 0; i < Visible1 && top + i < rows.Length; i++)
-                {
-                    string[] t = rows[top + i];
-                    int y = HeadRow + i * Row;
-                    g.FillRectangle(line, 0, y, end, 1);
-                    if (t.Length < 3) { Look.Draw(g, t[0], Font, new Rectangle(4, y, end - 4, Row), Look.Dim, f); continue; }
-                    string name = t[0].Substring(1), kind, delay;
-                    bool me = t[1] == "you", direct = t[0][0] == '●';
-                    Split(t[1], out kind, out delay);
-                    Look.Face(g, name, me, new RectangleF(4, y + (Row - 22) / 2f, 22, 22), letter);
-                    int nw = Math.Min(Look.Width(g, name, Font), c1 - 40 - (me ? 40 : 0));
-                    Look.Draw(g, name, Font, new Rectangle(34, y, nw + 1, Row), Look.Fg, f);
-                    if (me) Look.Draw(g, "(you)", small, new Rectangle(34 + nw + 6, y, 40, Row), Look.Dim, f);
-                    // a filled dot when connected directly, a ring through the relay
-                    Color c = me ? Look.Dim : direct ? Look.GoodText : Look.Warn;
-                    float dy = y + Row / 2f - 4;
-                    if (!me && direct) using (var dot = new SolidBrush(Look.Good)) g.FillEllipse(dot, c1, dy, 8, 8);
-                    else if (!me) using (var ring = new Pen(Look.Warn, 2)) g.DrawEllipse(ring, c1 + 1, dy + 1, 6, 6);
-                    Look.Draw(g, kind, Font, new Rectangle(c1 + (me ? 0 : 14), y, c2 - c1 - 14, Row), c, f);
-                    Look.Draw(g, delay, mono, new Rectangle(c2, y, c3 - c2 - 8, Row), delay == "–" ? Look.Dim : Look.Fg, f | TextFormatFlags.Right);
-                    int n;
-                    int.TryParse(t[2], out n);
-                    float bar = n <= 0 ? 0 : Math.Max(4, 56f * n / most);
-                    if (bar > 0) Look.Fill(g, me ? Look.Acc : Look.Hover, new RectangleF(end - 34 - bar, y + Row / 2f - 2, bar, 4), 2);
-                    Look.Draw(g, t[2], mono, new Rectangle(end - 30, y, 30, Row), Look.Fg, f | TextFormatFlags.Right);
-                }
+            for (int i = 0; i < Visible1 && top + i < rows.Length; i++)
+            {
+                string[] t = rows[top + i];
+                int y = HeadRow + i * Row;
+                Look.Thin(g, Look.Edge, 0, y, end, 1);
+                if (t.Length < 3) { Look.Draw(g, t[0], Font, new Rectangle(4, y, end - 4, Row), Look.Dim, f); continue; }
+                string name = t[0].Substring(1), kind, delay;
+                bool me = t[1] == "you", direct = t[0][0] == '●';
+                Split(t[1], out kind, out delay);
+                Look.Face(g, name, me, new RectangleF(4, y + (Row - 22) / 2f, 22, 22), letter);
+                int nw = Math.Min(Look.Width(g, name, Font), c1 - 40 - (me ? 40 : 0));
+                Look.Draw(g, name, Font, new Rectangle(34, y, nw + 1, Row), Look.Fg, f);
+                if (me) Look.Draw(g, "(you)", small, new Rectangle(34 + nw + 6, y, 40, Row), Look.Dim, f);
+                // a filled dot when connected directly, a ring through the relay
+                Color c = me ? Look.Dim : direct ? Look.GoodText : Look.Warn;
+                float dy = y + Row / 2f - 4;
+                if (!me && direct) using (var dot = new SolidBrush(Look.Good)) g.FillEllipse(dot, c1, dy, 8, 8);
+                else if (!me) using (var ring = new Pen(Look.Warn, 2)) g.DrawEllipse(ring, c1 + 1, dy + 1, 6, 6);
+                Look.Draw(g, kind, Font, new Rectangle(c1 + (me ? 0 : 14), y, c2 - c1 - 14, Row), c, f);
+                Look.Draw(g, delay, mono, new Rectangle(c2, y, c3 - c2 - 8, Row), delay == "–" ? Look.Dim : Look.Fg, f | TextFormatFlags.Right);
+                int n;
+                int.TryParse(t[2], out n);
+                float bar = n <= 0 ? 0 : Math.Max(4, 56f * n / most);
+                if (bar > 0) Look.Fill(g, me ? Look.Acc : Look.Hover, new RectangleF(end - 34 - bar, y + Row / 2f - 2, bar, 4), 2);
+                Look.Draw(g, t[2], mono, new Rectangle(end - 30, y, 30, Row), Look.Fg, f | TextFormatFlags.Right);
+            }
             if (MaxTop == 0) return;
-            int area = Height - HeadRow - 6, h = Math.Max(16, area * Visible1 / rows.Length);
-            Look.Fill(g, Look.Stroke, new RectangleF(Width - 6, HeadRow + 3 + (area - h) * top / MaxTop, 4, h), 2);
+            int area = H - HeadRow - 6, h = Math.Max(16, area * Visible1 / rows.Length);
+            Look.Fill(g, Look.Stroke, new RectangleF(W - 6, HeadRow + 3 + (area - h) * top / MaxTop, 4, h), 2);
         }
 
         protected override AccessibleObject CreateAccessibilityInstance() { return new Told(this); }
@@ -395,7 +396,7 @@ namespace PartySoundboard
 
                 public override Rectangle Bounds
                 {
-                    get { var l = parent.list; return Shown ? l.RectangleToScreen(new Rectangle(0, HeadRow + (i - l.top) * Row, l.Width, Row)) : Rectangle.Empty; }
+                    get { var l = parent.list; return Shown ? l.RectangleToScreen(new Rectangle(0, Look.Px(HeadRow + (i - l.top) * Row), l.Width, Look.Px(Row))) : Rectangle.Empty; }
                 }
             }
         }
@@ -456,15 +457,22 @@ namespace PartySoundboard
         public int Page { get { return page; } }
 
         static readonly string[] Titles = { "Room", "Sounds", "Settings" };
+        const int Wide = 940, High = 548; // the window inside its frame, in units
+        readonly float wish;              // "--scale 1.5": whatever Windows is set to
+        int dpi;
 
         public MainForm(string[] args)
         {
             cfg = Settings.Load();
             local = args.Contains("--local");
-            for (int i = 0; i + 1 < args.Length; i++) if (args[i] == "--screenshot") screenshot = args[i + 1];
+            for (int i = 0; i + 1 < args.Length; i++)
+            {
+                if (args[i] == "--screenshot") screenshot = args[i + 1];
+                if (args[i] == "--scale") float.TryParse(args[i + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out wish);
+            }
             Look.Use(Look.Find(cfg.Colours));
             Text = "PartySoundboard";
-            ClientSize = new Size(940, 548);
+            ClientSize = new Size(Wide, High);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -517,6 +525,7 @@ namespace PartySoundboard
             if (cfg.Unread) cfg.Trouble();
             Look.Changed += Recolour;
             Deactivate += (s, e) => sounds.Stop();
+            Activated += (s, e) => Ui(() => { if (dpi != 0 && Look.Dpi(this) != dpi && WindowState == FormWindowState.Normal) Suit(Look.Dpi(this), Screen.FromControl(this).WorkingArea); }); // changed while it was minimized
 
             net.Name = Net.Clean(cfg.Name);
             net.Changed += () => Ui(() => { RefreshFriends(); RefreshOffers(); });
@@ -628,7 +637,7 @@ namespace PartySoundboard
             pnlOut.Controls.Add(new Rule("or join a friend", x, 302, fw));
             var code = new Field(x, 334, fw - 92, 36);
             txtCode = code.Box;
-            txtCode.Font = Look.Mono(10.5f, false);
+            code.Letters = Look.Mono(10.5f, false);
             txtCode.AccessibleName = "A friend's room code";
             txtCode.CharacterCasing = CharacterCasing.Upper;
             txtCode.HandleCreated += (s, e) => SendMessageW(txtCode.Handle, 0x1501, (IntPtr)1, "Paste the room code"); // grey hint
@@ -650,7 +659,7 @@ namespace PartySoundboard
             leave.Click += (s, e) => LeaveRoom();
             pnlIn.Controls.Add(leave);
             chip = new Card(leave.Left - 10 - 210, 16, 210, 32, "") { BackColor = Look.Bg, Outlined = false, AccessibleName = "Room code" };
-            chip.Paint += (s, e) => { e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias; Look.Outline(e.Graphics, Look.Edge, 1, new RectangleF(0.5f, 0.5f, chip.Width - 1, chip.Height - 1), Look.CardRadius - 2, false); };
+            chip.Paint += (s, e) => Look.Outline(e.Graphics, Look.Edge, 1, new RectangleF(0.5f, 0.5f, 209, 31), Look.CardRadius - 2, false);
             lblCode = Look.Line(10, 0, 130, 32, 10f, Look.Head);
             lblCode.Font = Look.Mono(10f, true);
             lblCode.TextAlign = ContentAlignment.MiddleLeft;
@@ -676,8 +685,7 @@ namespace PartySoundboard
             cardTab.Paint += (s, e) =>
             {
                 var g = e.Graphics;
-                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                var key = new RectangleF(cardTab.Width - 12 - 40 + .5f, 9.5f, 39, 22);
+                var key = new RectangleF(217.5f, 9.5f, 39, 22);
                 Look.Fill(g, Look.Bg, key, 6);
                 Look.Outline(g, Look.Sec, 1, key, 6, false);
                 Look.Draw(g, "Tab", Look.Mono(8.5f, true), Rectangle.Round(key), Look.Head, Look.OneLine | TextFormatFlags.HorizontalCenter);
@@ -717,7 +725,6 @@ namespace PartySoundboard
             cardOffer.Paint += (s, e) =>
             {
                 var g = e.Graphics;
-                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
                 Color dot = offer != null ? Look.Warn : net.Waiting > 0 ? Look.Acc : Look.Faint;
                 using (var b = new SolidBrush(dot)) g.FillEllipse(b, 13, 15, 8, 8);
                 if (offer != null) Look.Face(g, offer.Name, false, new RectangleF(12, 42, 30, 30), Look.Bold(10f));
@@ -823,7 +830,6 @@ namespace PartySoundboard
             upd.Paint += (s, e) =>
             {
                 var g = e.Graphics;
-                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
                 bool newer = Updater.IsNewer(latest) && latest.Ready;
                 Look.Fill(g, newer ? Look.AccSoft : Look.Box, new RectangleF(12, 12, 32, 32), 16);
                 Look.Icon(g, newer ? "upload" : "reset", newer ? Look.AccLight : Look.Head, 20, 20, 16);
@@ -869,9 +875,10 @@ namespace PartySoundboard
         void Header()
         {
             lblTitle.Text = Titles[page];
-            lblTitle.Width = Look.Need(Titles[page], lblTitle.Font);
-            int left = lblTitle.Right + 10, right = page == 0 && net.Room != null ? 64 + chip.Left - 12 : page == 1 ? 64 + btnAdd.Left - 12 : ClientSize.Width - 16;
-            lblStatus.Bounds = new Rectangle(left, 20, right - left, 22);
+            int wide = Look.Need(Titles[page], lblTitle.Font), left = 80 + wide + 10;
+            int right = page == 0 && net.Room != null ? 64 + Look.At(chip).Left - 12 : page == 1 ? 64 + Look.At(btnAdd).Left - 12 : Wide - 16;
+            Look.Put(lblTitle, new Rectangle(80, 13, wide, 30));
+            Look.Put(lblStatus, new Rectangle(left, 20, right - left, 22));
             ShowStatus();
         }
 
@@ -994,7 +1001,7 @@ namespace PartySoundboard
             lblUpdate.Text = newer ? latest.Tag + " is ready" : latest != null ? "Up to date" : "Not checked yet";
             lblUpdateNote.Text = "You have " + Updater.Current + ". " + (newer ? "It restarts by itself, in the same room." : "It asks GitHub at start and every 12 hours.");
             rail.Pages[2].Badge = newer;
-            if (btnUpdate.Parent != null) btnUpdate.Parent.Invalidate(new Rectangle(0, 0, 54, 54));
+            if (btnUpdate.Parent != null) btnUpdate.Parent.Invalidate(Look.Px(new Rectangle(0, 0, 54, 54)));
         }
 
         void Update(Release r)
@@ -1254,21 +1261,20 @@ namespace PartySoundboard
             string note = offer != null ? size + " · fetched only if you accept" : waiting > 0 ? "From friends in this room" : "";
             var bounds = offer != null ? new Rectangle(50, 40, 207, 20) : waiting > 0 ? new Rectangle(12, 40, 245, 20) : new Rectangle(12, 40, 245, 40);
             var c = offer != null || waiting > 0 ? Look.Fg : Look.Dim;
-            bool changed = lblOffer.Text != text || lblOffer.Bounds != bounds;
+            bool changed = lblOffer.Text != text || Look.At(lblOffer) != bounds;
             if (lblOffer.Text != text) lblOffer.Text = text;
-            if (lblOffer.Bounds != bounds) lblOffer.Bounds = bounds;
+            if (Look.At(lblOffer) != bounds) Look.Put(lblOffer, bounds);
             if (lblOffer.ForeColor != c) lblOffer.ForeColor = c;
             if (lblOfferNote.Text != note) lblOfferNote.Text = note;
             lblOfferNote.Visible = note != "";
-            lblOfferNote.Left = offer != null ? 50 : 12;
-            lblOfferNote.Width = offer != null ? 207 : 245;
+            Look.Put(lblOfferNote, offer != null ? new Rectangle(50, 60, 207, 18) : new Rectangle(12, 60, 245, 18));
             getting.Visible = offer == null && waiting > 0;
             if (btnYes.Visible != (offer != null))
             {
                 btnYes.Visible = btnNo.Visible = offer != null;
                 changed = true;
             }
-            if (changed) cardOffer.Invalidate(new Rectangle(0, 0, 50, 80)); // the dot and the picture
+            if (changed) cardOffer.Invalidate(Look.Px(new Rectangle(0, 0, 50, 80))); // the dot and the picture
 
             // in the tray nobody sees that
             string key = offer == null ? "" : offer.Id + offer.Sounds.Length;
@@ -1331,9 +1337,29 @@ namespace PartySoundboard
         {
             base.OnLoad(e);
             var area = Screen.FromControl(this).WorkingArea;
-            if (Height <= area.Height) return;
-            Look.Fit(this, area.Height);
-            Top = area.Top;
+            Suit(Look.Dpi(this), area);
+            Location = new Point(area.X + (area.Width - Width) / 2, area.Y + Math.Max(0, (area.Height - Height) / 2));
+        }
+
+        /// As large as Windows is set to for that screen, or a little smaller if it wouldn't fit there.
+        void Suit(int dpi, Rectangle area)
+        {
+            this.dpi = dpi;
+            Size frame = Size - ClientSize;
+            float fits = Math.Min((area.Width - frame.Width) / (float)Wide, (area.Height - frame.Height) / (float)High);
+            Rescale(wish > 0 ? wish : Math.Max(1, Math.Min(dpi / 96f, fits)));
+            if (wish <= 0) Look.Fit(this, area.Height); // a very low screen
+        }
+
+        public void Rescale(float scale)
+        {
+            if (AutoScroll) { AutoScrollPosition = Point.Empty; AutoScroll = false; }
+            Look.Rescale(this, scale);
+            var size = new Size(Look.Px(Wide), Look.Px(High));
+            ClientSize = size;
+            if (ClientSize != size) Size += size - ClientSize; // Windows gives each screen its own frame
+            Header();
+            Invalidate(true);
         }
 
         protected override void OnShown(EventArgs e)
@@ -1367,6 +1393,14 @@ namespace PartySoundboard
                     var c = trigger.Press(vk, up, RawKeys.Held(), DateTime.UtcNow);
                     if (!c.IsNone && cfg.TabOn && !RawKeys.OursInFront()) Press(c);
                 }
+            }
+            if (m.Msg == 0x02E0 && pages != null && WindowState == FormWindowState.Normal) // WM_DPICHANGED: moved to a screen with another scale, or that was changed in Windows
+            {
+                var to = Rectangle.FromLTRB(Marshal.ReadInt32(m.LParam, 0), Marshal.ReadInt32(m.LParam, 4), Marshal.ReadInt32(m.LParam, 8), Marshal.ReadInt32(m.LParam, 12));
+                Suit((int)((long)m.WParam & 0xFFFF), Screen.FromRectangle(to).WorkingArea);
+                Location = to.Location;
+                m.Result = IntPtr.Zero;
+                return;
             }
             base.WndProc(ref m);
         }
