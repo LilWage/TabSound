@@ -235,6 +235,17 @@ namespace TabSound
         int session; // goes up with every join and leave, so whatever belongs to an earlier one ends
         bool Now(int mine) { return running && Interlocked.CompareExchange(ref session, 0, 0) == mine; }
 
+        // the relay said "too many messages": nothing is sent to it until then
+        DateTime pausedUntil = DateTime.MinValue;
+        bool pausedForDay, missedPresence;
+        public int BreakMs = 10000;
+
+        /// When the relay takes messages again, if today's are used up; otherwise null.
+        public DateTime? RelayBack
+        {
+            get { lock (gate) return pausedForDay && DateTime.UtcNow < pausedUntil ? (DateTime?)pausedUntil.ToLocalTime() : null; }
+        }
+
         volatile Room room;
         public Room Room { get { return room; } }
         public IPEndPoint Public { get; private set; }
@@ -418,7 +429,20 @@ namespace TabSound
             try
             {
                 var r = room;
+                bool over = false, again = false;
+                lock (gate)
+                {
+                    if (pausedUntil != DateTime.MinValue && DateTime.UtcNow >= pausedUntil)
+                    {
+                        over = true;
+                        again = missedPresence;
+                        pausedUntil = DateTime.MinValue;
+                        pausedForDay = missedPresence = false;
+                    }
+                }
+                if (over) Fire(Changed);
                 if (r == null || !running) return;
+                if (again) Announce("HERE"); // nobody heard that we came in
                 bool anyRelay = false, changed = false;
                 foreach (var peer in Snapshot())
                 {
@@ -636,6 +660,11 @@ namespace TabSound
             if (r == null) return;
             string payload = Convert.ToBase64String(r.Seal(Encoding.UTF8.GetBytes(text)));
             if (RelayBase == "memory") { MemoryRelay.Publish(r.Topic, payload); return; }
+            bool presence = text.StartsWith("HERE|") || text.StartsWith("ALSO|");
+            lock (gate)
+            {
+                if (DateTime.UtcNow < pausedUntil) { missedPresence |= presence; return; }
+            }
             string url = RelayBase + "/" + r.Topic;
             var done = new ManualResetEvent(false);
             ThreadPool.QueueUserWorkItem(_ =>
@@ -652,10 +681,59 @@ namespace TabSound
                     using (var s = req.GetRequestStream()) s.Write(body, 0, body.Length);
                     using (req.GetResponse()) { }
                 }
+                catch (WebException ex)
+                {
+                    var a = ex.Response as HttpWebResponse;
+                    bool tooMany = a != null && (int)a.StatusCode == 429;
+                    if (a != null) a.Close();
+                    if (tooMany) Pause(presence); else Say("Relay: " + ex.Message);
+                }
                 catch (Exception ex) { Say("Relay: " + ex.Message); }
                 finally { done.Set(); }
             });
             if (waitMs > 0) done.WaitOne(waitMs);
+        }
+
+        /// Too many messages. Asks the relay whether that was it for today, or just too fast, and waits that long.
+        void Pause(bool presence)
+        {
+            lock (gate)
+            {
+                missedPresence |= presence;
+                if (DateTime.UtcNow < pausedUntil) return;
+                pausedUntil = DateTime.UtcNow.AddMilliseconds(BreakMs);
+                pausedForDay = false;
+            }
+            long left = -1, wait = 0;
+            try
+            {
+                var q = (HttpWebRequest)WebRequest.Create(RelayBase + "/v1/account");
+                q.UserAgent = "TabSound";
+                q.AllowAutoRedirect = false;
+                q.Timeout = 8000;
+                using (var a = q.GetResponse())
+                using (var rd = new StreamReader(a.GetResponseStream(), Encoding.UTF8))
+                {
+                    var stats = (Dictionary<string, object>)Json.Deserialize<Dictionary<string, object>>(rd.ReadToEnd())["stats"];
+                    left = Convert.ToInt64(stats["messages_remaining"]);
+                    DateTime theirs; // by the relay's own clock: this PC's may be wrong
+                    if (!DateTime.TryParse(a.Headers["Date"], System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal, out theirs)) theirs = DateTime.UtcNow;
+                    wait = Convert.ToInt64(stats["reset_at"]) - (long)(theirs - Epoch).TotalSeconds;
+                }
+            }
+            catch { }
+            if (left == 0 && wait > 0)
+            {
+                lock (gate)
+                {
+                    pausedUntil = DateTime.UtcNow.AddSeconds(Math.Min(wait, 25 * 3600) + 2);
+                    pausedForDay = true;
+                }
+                var back = RelayBack;
+                if (back != null) Say("Today's relay messages are used up. Back at " + back.Value.ToString("HH:mm") + ".");
+            }
+            else Say("Too fast for the relay. It is back in a few seconds.");
+            Fire(Changed);
         }
 
         void SubscribeLoop(Room r, int mine)
@@ -1090,7 +1168,7 @@ namespace TabSound
         bool quitting, updating;
         Button btnUpdate;
         Release latest;
-        DateTime lastCheck = DateTime.MinValue;
+        DateTime lastCheck = DateTime.MinValue, answerUntil = DateTime.MinValue;
         readonly bool local;
         readonly Font txtSmall = new Font("Segoe UI", 9f);
         Panel pnlOut, pnlIn;
@@ -1140,6 +1218,7 @@ namespace TabSound
             if (code != null) JoinRoom(new Room(code)); else ShowRoom();
             uiTimer = new System.Windows.Forms.Timer { Interval = 1000 };
             uiTimer.Tick += (s, e) => { RefreshFriends(); if ((DateTime.Now - statusAt).TotalSeconds > 6) lblStatus.Text = ""; };
+            uiTimer.Tick += (s, e) => { if (answerUntil != DateTime.MinValue && DateTime.UtcNow > answerUntil && !updating) ShowUpdate(); };
             uiTimer.Tick += (s, e) => { if (!local && screenshot == null && (DateTime.UtcNow - lastCheck).TotalHours > 12) CheckUpdate(false); };
             uiTimer.Start();
             if (args.Contains("--after")) Status("Updated to " + Updater.Current + ".", false);
@@ -1314,16 +1393,25 @@ namespace TabSound
                     if (r != null) latest = r;
                     ShowUpdate();
                     if (!clicked) return;
-                    if (r == null) Status("Couldn't ask GitHub for updates. Try again later.", true);
-                    else if (!Updater.IsNewer(r)) Status("You have the latest version, " + Updater.Current + ".", false);
+                    if (r == null) { Answer("Can't check now", Bad); Status("Couldn't ask GitHub for updates. Try again later.", true); }
+                    else if (!Updater.IsNewer(r)) { Answer("Latest version ✓", Acc); Status("No update: you have the latest version, " + Updater.Current + ".", false); }
                     else if (!r.Ready) Status(r.Tag + " is still being prepared. Try again in a few minutes.", false);
                     else Update(r);
                 });
             });
         }
 
+        /// Says it on the button itself, for a few seconds.
+        void Answer(string text, Color c)
+        {
+            btnUpdate.Text = text;
+            btnUpdate.ForeColor = c;
+            answerUntil = DateTime.UtcNow.AddSeconds(5);
+        }
+
         void ShowUpdate()
         {
+            answerUntil = DateTime.MinValue;
             bool newer = Updater.IsNewer(latest) && latest.Ready;
             btnUpdate.Text = newer ? "Update to " + latest.Tag : "Check for updates";
             btnUpdate.BackColor = newer ? Acc : Box;
@@ -1404,10 +1492,11 @@ namespace TabSound
             else
             {
                 var list = net.Friends();
+                var back = net.RelayBack;
                 items.Add("●  " + Net.Clean(net.Name) + "\tyou\t" + net.Presses);
                 foreach (var f in list)
-                    items.Add((f.Direct ? "●  " : "○  ") + f.Name + "\t" + (f.Direct ? "direct" + (f.Rtt >= 0 ? ", " + f.Rtt + " ms" : "") : "through the relay") + "\t" + f.Presses);
-                if (list.Count == 0) items.Add("Waiting for friends to join…");
+                    items.Add((f.Direct ? "●  " : "○  ") + f.Name + "\t" + (f.Direct ? "direct" + (f.Rtt >= 0 ? ", " + f.Rtt + " ms" : "") : back != null ? "relay back " + back.Value.ToString("HH:mm") : "through the relay") + "\t" + f.Presses);
+                if (list.Count == 0) items.Add(back != null ? "Friends show up when the relay is back, at " + back.Value.ToString("HH:mm") + "." : "Waiting for friends to join…");
             }
             if (items.Count == lstFriends.Items.Count)
             {
@@ -1459,7 +1548,10 @@ namespace TabSound
             string err = Sound.Play(cfg.Sound, cfg.Volume);
             if (err != null) Status(err, true);
             RefreshFriends();
-            if (err == null) Status(me ? (net.Room == null ? "Only you heard that: you're not in a room." : "You played it.") : who + " played it.", false);
+            var back = net.RelayBack;
+            if (err == null && me && back != null && net.Room != null && net.Friends().Any(f => !f.Direct))
+                Status((net.Friends().Any(f => f.Direct) ? "Only direct friends heard it." : "No friend heard it.") + " The relay is back at " + back.Value.ToString("HH:mm") + ".", true);
+            else if (err == null) Status(me ? (net.Room == null ? "Only you heard that: you're not in a room." : "You played it.") : who + " played it.", false);
         }
 
         void Status(string s, bool bad)

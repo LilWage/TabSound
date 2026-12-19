@@ -56,8 +56,9 @@ and `Net.Play` makes the message that is sent.
   leaving the room. Friends you were already connected to directly may still know your address.
 - The relay is [ntfy.sh](https://ntfy.sh), a free public service. It introduces friends to each other, and
   carries the sound to anyone whose router blocks direct connections, about half a second to a second later.
-  It sees your internet address and that something was sent, but not what. It limits how much can be sent
-  for free.
+  It sees your internet address and that something was sent, but not what. It takes 250 messages a day
+  from each internet connection (one per press, and only while someone is connected through it). When they are
+  used up, TabSound says when it is back and goes on by itself; direct friends aren't affected.
 - Google's and Cloudflare's public STUN servers are asked for the internet address of your PC, unless you
   hide it.
 - Messages are encrypted (AES-256, with HMAC-SHA256) with keys made from the room code. Anyone who has the

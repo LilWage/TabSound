@@ -22,7 +22,9 @@ namespace TabSound
             readonly HttpListener web = new HttpListener();
             readonly List<HttpListenerResponse> lines = new List<HttpListenerResponse>();
             int next;
-            public int Messages;
+            public int Messages, Refused, Left = int.MaxValue; // Left: for today
+            public bool Short;                                 // too fast, but not used up
+            public DateTime Reset = DateTime.UtcNow;
             public const string Url = "http://localhost:47822";
 
             public FakeRelay()
@@ -34,6 +36,15 @@ namespace TabSound
 
             void Serve(HttpListenerContext c)
             {
+                if (c.Request.Url.AbsolutePath == "/v1/account")
+                {
+                    byte[] j = Encoding.UTF8.GetBytes("{\"limits\":{\"messages\":250},\"stats\":{\"messages\":9,\"messages_remaining\":" + (Left > 0 ? 50 : 0) + ",\"reset_at\":" + (long)(Reset - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds + "}}");
+                    c.Response.OutputStream.Write(j, 0, j.Length); c.Response.Close(); return;
+                }
+                if (c.Request.HttpMethod == "POST" && (Short || Interlocked.Decrement(ref Left) < 0))
+                {
+                    Interlocked.Increment(ref Refused); c.Response.StatusCode = 429; c.Response.Close(); return;
+                }
                 if (c.Request.HttpMethod == "POST")
                 {
                     string m = new StreamReader(c.Request.InputStream).ReadToEnd(); c.Response.Close();
@@ -51,7 +62,7 @@ namespace TabSound
             }
 
             public int Lines { get { lock (lines) { Tell("{\"event\":\"keepalive\"}\n"); Thread.Sleep(100); Tell("{\"event\":\"keepalive\"}\n"); return lines.Count; } } }
-            public void Stop() { web.Stop(); }
+            public void Stop() { web.Close(); }
         }
 
         class Box
@@ -118,7 +129,9 @@ namespace TabSound
             Ok("it is the new program", !old.SequenceEqual(File.ReadAllBytes(exe)) && string.Equals(n.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase));
             Ok("still in the room", Wait(() => Label(w, code), 4000));
             PostMessageW(button("Check for updates"), 0xF5, IntPtr.Zero, IntPtr.Zero); Thread.Sleep(1500);
-            Ok("and up to date", button("You have the latest version, v9.9.") == IntPtr.Zero ? Label(w, "You have the latest version, v9.9.") : true);
+            Ok("and up to date", Label(w, "No update: you have the latest version, v9.9."));
+            Ok("also on the button", button("Latest version ✓") != IntPtr.Zero);
+            Ok("for a few seconds", Wait(() => button("Check for updates") != IntPtr.Zero, 9000));
             Ok("every setting kept: " + settings(), settings() == before);
             Ok("own sound kept, nothing left over", File.Exists(mine) && Directory.GetFiles(dir).Select(Path.GetFileName).OrderBy(q => q).SequenceEqual(new[] { "my own sound.wav", "TabSound.exe" }));
             n.Kill(); web.Stop();
@@ -373,6 +386,34 @@ namespace TabSound
             Ok("joining again leaves none behind", Wait(() => me.Net.Friends().Count == 2 && relay.Lines == 3, 10000));
             Ok("hidden and left", true); me.Net.SetHidden(true); me.Net.Leave(500); me.Net.SetHidden(false); Ok("switch outside a room", me.Net.Room == null && me.Net.Friends().Count == 0);
             foreach (var q in new[] { me, pal, third }) q.Net.Dispose(); relay.Stop();
+
+            // today's relay messages are used up
+            relay = new FakeRelay(); var room4 = new Room(Room.NewCode());
+            me = new Box("Me", FakeRelay.Url, true, false); pal = new Box("Pal", FakeRelay.Url, true, true); third = new Box("Tia", FakeRelay.Url, true, false); var lou = new Box("Lou", FakeRelay.Url, true, false);
+            foreach (var q in new[] { me, pal, third, lou }) { q.Net.StunServers = new string[0]; q.Loud = false; }
+            pal.Net.Join(new Room(room4.Code)); third.Net.Join(new Room(room4.Code)); me.Net.Join(room4);
+            Ok("limit: ready", Wait(() => sees(me, "Pal", false) && sees(me, "Tia", true) && sees(third, "Me", true) && sees(pal, "Me", false), 15000));
+            me.Net.Play(); Ok("limit: before", Wait(() => pal.Count == 1 && third.Count == 1, 3000)); Thread.Sleep(500); foreach (var q in new[] { me, pal, third }) q.Said.Clear();
+            relay.Reset = DateTime.UtcNow.AddSeconds(12); relay.Left = 0;
+            me.Net.Play(); Ok("limit: noticed", Wait(() => me.Net.RelayBack != null, 4000));
+            Ok("limit: back when it says", me.Net.RelayBack != null && Math.Abs((me.Net.RelayBack.Value.ToUniversalTime() - relay.Reset).TotalSeconds - 2) < 2.5);
+            for (int i = 0; i < 5; i++) { Thread.Sleep(450); me.Net.Play(); }
+            Thread.Sleep(400); Ok("limit: asks only once: " + relay.Refused, relay.Refused == 1);
+            Ok("limit: direct friends hear all, others none", third.Count == 7 && pal.Count == 1);
+            Ok("limit: says so once: " + string.Join(" / ", me.Said), me.Said.Count == 1 && me.Said[0].Contains("Back at"));
+            lou.Net.Join(new Room(room4.Code)); Ok("limit: newcomer can't be seen yet", Wait(() => lou.Net.RelayBack != null, 5000) && !me.Net.Friends().Any(q => q.Name == "Lou"));
+            while (DateTime.UtcNow < relay.Reset) Thread.Sleep(50); relay.Left = 1000;
+            Ok("limit: over by itself", Wait(() => me.Net.RelayBack == null && lou.Net.RelayBack == null, 8000));
+            Ok("limit: newcomer shows up by itself", Wait(() => me.Net.Friends().Any(q => q.Name == "Lou") && lou.Net.Friends().Count == 3, 6000));
+            me.Net.Play(); Ok("limit: relay friends hear again", Wait(() => pal.Count == 2, 3000)); Thread.Sleep(500);
+            me.Said.Clear(); int refused = relay.Refused; me.Net.BreakMs = 1500; relay.Short = true;
+            me.Net.Play(); Ok("too fast: says so", Wait(() => me.Said.Count == 1 && me.Said[0].StartsWith("Too fast"), 4000) && me.Net.RelayBack == null);
+            Thread.Sleep(450); me.Net.Play(); Thread.Sleep(300); Ok("too fast: waits", relay.Refused == refused + 1);
+            relay.Short = false; Thread.Sleep(2000); int palN = pal.Count; me.Net.Play(); Ok("too fast: goes on", Wait(() => pal.Count == palN + 1, 3000));
+            foreach (var q in new[] { me, pal, third, lou }) q.Net.Dispose(); relay.Stop();
+            // what the window says fits into it
+            using (var small = new System.Drawing.Font("Segoe UI", 9.5f)) foreach (var t in new[] { "Today's relay messages are used up. Back at 18:26.", "Too fast for the relay. It is back in a few seconds.", "Only direct friends heard it. The relay is back at 18:26.", "No update: you have the latest version, v10.10.10.", "Connecting to your friends directly again.", "Hidden. Your presses go through the relay now.", "Couldn't ask GitHub for updates. Try again later." })
+                Ok("fits: " + t, System.Windows.Forms.TextRenderer.MeasureText(t, small).Width <= 380);
 
             // from an older version, without counts
             Func<string, string> box2 = t => Convert.ToBase64String(room2.Seal(Encoding.UTF8.GetBytes(t)));
