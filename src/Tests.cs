@@ -1,0 +1,280 @@
+// Checks for TabSound. "Tests.exe" stays on this PC; "Tests.exe online" also uses the real relay.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Text;
+using System.Threading;
+
+namespace TabSound
+{
+    static class Tests
+    {
+        static int good, bad;
+        static readonly StringBuilder log = new StringBuilder();
+        static void Ok(string what, bool cond) { if (cond) good++; else { bad++; Console.WriteLine("FAIL " + what); log.AppendLine("FAIL " + what); } }
+        static bool Wait(Func<bool> f, int ms) { for (int i = 0; i < ms / 50; i++) { if (f()) return true; Thread.Sleep(50); } return f(); }
+
+        class Box
+        {
+            public Net Net;
+            public List<string> Heard = new List<string>();
+            public Box(string name, string relay, bool local, bool noDirect)
+            {
+                Net = new Net { Name = name, RelayBase = relay, NoDirect = noDirect };
+                if (local) Net.Bind = IPAddress.Loopback;
+                Net.Played += (who, me) => { if (!me) lock (Heard) Heard.Add(who); };
+                Net.Info += s => Console.WriteLine("  [" + name + "] " + s);
+                Net.Start();
+            }
+            public int Count { get { lock (Heard) return Heard.Count; } }
+            public bool Sees(int n, bool direct) { var f = Net.Friends(); return f.Count == n && f.All(x => x.Direct == direct); }
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern IntPtr SendMessageW(IntPtr h, int msg, IntPtr w, IntPtr l);
+
+        static void Mouse(System.Windows.Forms.Control c, int msg, bool button, int x, int y)
+        {
+            SendMessageW(c.Handle, msg, (IntPtr)(button ? 1 : 0), (IntPtr)((y << 16) | (x & 0xFFFF)));
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern IntPtr FindWindowW(string cls, string title);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern bool IsWindowVisible(IntPtr h);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern bool PostMessageW(IntPtr h, int msg, IntPtr w, IntPtr l);
+
+        /// "Tests.exe picture file.png": the window with some friends in it, for the README.
+        static void Picture(string file)
+        {
+            const string code = "K7Q2-M9XD-4PTW";
+            string data = Environment.GetEnvironmentVariable("TABSOUND_DATA");
+            string hidden = Convert.ToBase64String(System.Security.Cryptography.ProtectedData.Protect(Encoding.UTF8.GetBytes(code), null, System.Security.Cryptography.DataProtectionScope.CurrentUser));
+            File.WriteAllText(Path.Combine(data, "TabSound.ini"), "name=Ann\r\nvolume=0\r\nroom=" + hidden);
+            var friends = new[] { new Box("Ben", "memory", true, false), new Box("Christopher the Great", "memory", true, false), new Box("Dee", "memory", true, true) };
+            int[] times = { 4, 12, 1 };
+            for (int i = 0; i < 3; i++) { friends[i].Net.Join(new Room(code)); for (int k = 0; k < times[i]; k++) friends[i].Net.Play(); }
+            System.Windows.Forms.Application.EnableVisualStyles();
+            System.Windows.Forms.Application.Run(new MainForm(new[] { "--screenshot", file }));
+        }
+
+        /// "Tests.exe window TabSound.exe result.txt": the real program, its tray and a second start.
+        static int WindowTests(string exe, string report)
+        {
+            string data = Environment.GetEnvironmentVariable("TABSOUND_DATA"), ini = Path.Combine(data, "TabSound.ini");
+            foreach (bool tray in new[] { false, true })
+            {
+                File.WriteAllText(ini, "name=Ann\r\ntray=" + (tray ? "on" : "off"));
+                var a = System.Diagnostics.Process.Start(exe, "--local");
+                IntPtr w = IntPtr.Zero;
+                Ok("opens", Wait(() => { w = FindWindowW(null, "TabSound"); return w != IntPtr.Zero && IsWindowVisible(w); }, 8000));
+                PostMessageW(w, 0x112, (IntPtr)0xF060, IntPtr.Zero); // the X
+                if (!tray) { Ok("not ticked: the X ends it", a.WaitForExit(6000) && a.ExitCode == 0); if (!a.HasExited) a.Kill(); continue; }
+                Ok("ticked: the X hides it", Wait(() => !IsWindowVisible(w), 4000) && !a.WaitForExit(1500));
+                Ok("remembers it told about the tray", File.ReadAllText(ini).Contains("tray=told"));
+                for (int i = 0; i < 3; i++)
+                {
+                    var b = System.Diagnostics.Process.Start(exe, "--local");
+                    Ok("a second start leaves", b.WaitForExit(6000)); if (!b.HasExited) b.Kill();
+                    Ok("and brings the first one back", Wait(() => IsWindowVisible(w), 4000));
+                    PostMessageW(w, 0x112, (IntPtr)0xF060, IntPtr.Zero);
+                    Ok("hides again", Wait(() => !IsWindowVisible(w), 4000) && !a.HasExited);
+                }
+                PostMessageW(w, 0x11, IntPtr.Zero, IntPtr.Zero); PostMessageW(w, 0x16, (IntPtr)1, IntPtr.Zero); // Windows shuts down
+                Ok("doesn't hold up a shutdown", a.WaitForExit(6000)); if (!a.HasExited) a.Kill();
+            }
+            // Task Manager's way of closing ends it, ticked or not
+            File.WriteAllText(ini, "tray=on");
+            var c = System.Diagnostics.Process.Start(exe, "--local"); IntPtr v = IntPtr.Zero;
+            Wait(() => { v = FindWindowW(null, "TabSound"); return v != IntPtr.Zero && IsWindowVisible(v); }, 8000);
+            PostMessageW(v, 0x10, IntPtr.Zero, IntPtr.Zero); Ok("Task Manager can end it", c.WaitForExit(6000)); if (!c.HasExited) c.Kill();
+            log.AppendLine(good + " ok, " + bad + " failed");
+            File.WriteAllText(report, log.ToString());
+            return bad;
+        }
+
+        [STAThread]
+        static int Main(string[] args)
+        {
+            ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
+            if (args.Length == 3 && args[0] == "window") return WindowTests(args[1], args[2]);
+            if (args.Length == 2 && args[0] == "picture") { Picture(args[1]); return 0; }
+            // room codes and sealing
+            Ok("code tidy", Room.Normalize(" k7q2 m9xd-4ptw ") == "K7Q2-M9XD-4PTW");
+            foreach (var s in new[] { null, "", "abc", "K7Q2-M9XD-4PT0", "K7Q2-M9XD-4PTW-A", "!!!!" }) Ok("bad code " + s, Room.Normalize(s) == null);
+            var codes = Enumerable.Range(0, 200).Select(_ => Room.NewCode()).ToArray();
+            Ok("new codes", codes.All(q => Room.Normalize(q) == q) && codes.Distinct().Count() == 200);
+            var r = new Room(codes[0]); var r2 = new Room(codes[1]);
+            byte[] plain = Encoding.UTF8.GetBytes("PLAY|x|Zoë|1|2"), sealedBox = r.Seal(plain);
+            Ok("open", plain.SequenceEqual(r.Open(sealedBox)));
+            Ok("same code, same key", plain.SequenceEqual(new Room(codes[0].ToLower()).Open(sealedBox)));
+            Ok("other room can't", r2.Open(sealedBox) == null && r.Topic != r2.Topic);
+            for (int i = 0; i < sealedBox.Length; i++) { var t = (byte[])sealedBox.Clone(); t[i] ^= 1; Ok("tampered " + i, r.Open(t) == null); }
+            Ok("rubbish", r.Open(new byte[3]) == null && r.Open(new byte[64]) == null && r.Open(null) == null);
+            Ok("topic hides code", !r.Topic.ToUpper().Contains(codes[0].Replace("-", "")));
+
+            // address lookup
+            byte[] tx = Enumerable.Range(1, 12).Select(i => (byte)i).ToArray();
+            byte[] resp = new byte[32]; resp[0] = 1; resp[1] = 1; resp[3] = 12; resp[4] = 0x21; resp[5] = 0x12; resp[6] = 0xA4; resp[7] = 0x42; Buffer.BlockCopy(tx, 0, resp, 8, 12);
+            resp[21] = 0x20; resp[23] = 8; resp[25] = 1; int port = 51000 ^ 0x2112; resp[26] = (byte)(port >> 8); resp[27] = (byte)port; resp[28] = 203 ^ 0x21; resp[29] = 0 ^ 0x12; resp[30] = 113 ^ 0xA4; resp[31] = 7 ^ 0x42;
+            Ok("stun", "203.0.113.7:51000" == "" + Stun.Parse(resp, tx));
+            Ok("stun other request", Stun.Parse(resp, new byte[12]) == null);
+            for (int n = 0; n < 32; n++) { var cut = resp.Take(n).ToArray(); try { Stun.Parse(cut, tx); } catch (Exception) { Ok("stun cut " + n, false); } }
+            Ok("endpoints", "1.2.3.4:5" == "" + Net.ParseEp("1.2.3.4:5") && Net.ParseEp("-") == null && Net.ParseEp("1.2.3.4:99999") == null && Net.ParseEp("x:1") == null);
+            Ok("names", Net.Clean(" a|b\n ") == "ab" && Net.Clean("") == "Friend" && Net.Clean(new string('x', 99)).Length == 24);
+            Ok("fresh", Net.Fresh("1000", 1200) && !Net.Fresh("1000", 1400) && !Net.Fresh("x", 0));
+
+            // the key
+            var k = new Trigger(); var now = DateTime.UtcNow;
+            Ok("tab", k.Key(9, false, false, now));
+            Ok("held", !k.Key(9, false, false, now.AddSeconds(2)));
+            k.Key(9, true, false, now); Ok("too soon", !k.Key(9, false, false, now.AddSeconds(0.3)));
+            k.Key(9, true, false, now); Ok("again", k.Key(9, false, false, now.AddSeconds(3)));
+            k.Key(9, true, false, now); Ok("alt+tab", !k.Key(9, false, true, now.AddSeconds(6)));
+            k.Key(9, true, false, now); Ok("other key", !k.Key(65, false, false, now.AddSeconds(9)));
+            foreach (int m in new[] { 0x10, 0x11, 0x12, 0x5B, 0x5C })
+            {
+                var j = new Trigger(); j.Key(m, false, false, now);
+                Ok("late with " + m, !j.Key(9, false, false, now.AddSeconds(0.1)));
+                j.Key(9, true, false, now); j.Key(m, true, false, now);
+                Ok("normal after " + m, j.Key(9, false, false, now.AddSeconds(0.5)));
+                var l = new Trigger(); l.Key(m, false, false, now); // its "let go" never came
+                Ok("not stuck on " + m, l.Key(9, false, false, now.AddSeconds(5)));
+                var h = new Trigger(); h.Key(m, false, false, now);
+                Ok("held long " + m, !h.Key(9, false, true, now.AddSeconds(60)));
+            }
+            byte[] raw = new byte[RawKeys.Header + 16]; raw[0] = 1; raw[RawKeys.Header + 6] = 9;
+            int vk; bool up;
+            Ok("raw down", RawKeys.Parse(raw, out vk, out up) && vk == 9 && !up);
+            raw[RawKeys.Header + 2] = 1; Ok("raw up", RawKeys.Parse(raw, out vk, out up) && up);
+            raw[0] = 0; Ok("raw mouse", !RawKeys.Parse(raw, out vk, out up));
+
+            // three friends and a stranger on this PC
+            var a = new Box("Ann", "memory", true, false); var b = new Box("Ben", "memory", true, false); var c = new Box("Cy", "memory", true, false); var x = new Box("Stranger", "memory", true, false);
+            var room = new Room(Room.NewCode());
+            a.Net.Join(room); b.Net.Join(new Room(room.Code)); c.Net.Join(new Room(room.Code.ToLower())); x.Net.Join(new Room(Room.NewCode()));
+            Ok("all connect directly", Wait(() => a.Sees(2, true) && b.Sees(2, true) && c.Sees(2, true), 6000));
+            Ok("stranger alone", x.Net.Friends().Count == 0);
+            a.Net.Play(); Thread.Sleep(600);
+            Ok("everyone hears it once", a.Count == 0 && b.Count == 1 && c.Count == 1 && x.Count == 0 && b.Heard[0] == "Ann");
+            for (int i = 0; i < 20; i++) b.Net.Play(); Thread.Sleep(800);
+            Ok("a flood plays once", a.Count == 1 && c.Count == 2 && b.Count == 1);
+            Wait(() => a.Net.Friends().All(f => f.Rtt >= 0), 6000);
+            Ok("delay", a.Net.Friends().All(f => f.Rtt >= 0 && f.Rtt < 100)); Console.WriteLine("  delay on this PC: " + string.Join(", ", a.Net.Friends().Select(f => f.Rtt + " ms")));
+            c.Net.Leave(500); Ok("leaving", Wait(() => a.Sees(1, true) && b.Sees(1, true), 3000));
+            c.Net.Join(new Room(room.Code)); Ok("coming back", Wait(() => a.Sees(2, true) && c.Sees(2, true), 6000));
+            // one friend behind a router that blocks everything direct
+            var d = new Box("Dee", "memory", true, true); d.Net.Join(new Room(room.Code));
+            Ok("blocked friend is listed", Wait(() => a.Net.Friends().Count == 3 && d.Net.Friends().Count == 3, 4000));
+            Thread.Sleep(1500); int a0 = a.Count, b0 = b.Count, d0 = d.Count;
+            a.Net.Play(); Thread.Sleep(800); Ok("blocked friend hears it through the relay", d.Count == d0 + 1 && b.Count == b0 + 1);
+            d.Net.Play(); Thread.Sleep(800); Ok("and is heard", a.Count == a0 + 1 && b.Count == b0 + 2);
+            // messages made by hand, as a nasty member of the room could
+            Func<string, string> box = t => Convert.ToBase64String(room.Seal(Encoding.UTF8.GetBytes(t)));
+            int before = a.Count; string fid = "0123456789abcdef", play = box("PLAY|" + fid + "|Old|1|" + Net.NowS());
+            a.Net.FromRelay(room.Topic, play); Thread.Sleep(700); a.Net.FromRelay(room.Topic, box("BYE|" + fid + "|" + Net.NowS())); a.Net.FromRelay(room.Topic, play); Ok("a copied message plays once: " + before + " then " + string.Join(",", a.Heard), a.Count == before + 1);
+            a.Net.FromRelay(room.Topic, box("PLAY|" + fid + "|Old|2|" + (Net.NowS() - 900))); Ok("an old message doesn't", a.Count == before + 1);
+            foreach (var t in new[] { "", "|", "PLAY", "PLAY|" + fid, "PLAY|" + fid + "|n|x|y", "HI|" + fid + "|n|1|1", "HERE|" + fid + "|n|a|b|c", "WHAT|" + fid + "|1|2|3", new string('|', 900) }) a.Net.FromRelay(room.Topic, box(t));
+            a.Net.FromRelay(room.Topic, "not base64 !"); a.Net.FromRelay(room.Topic, new string('A', 100000)); a.Net.FromRelay("other", play);
+            for (int i = 0; i < 100; i++) a.Net.FromRelay(room.Topic, box("PLAY|" + (i + 5000).ToString("x16") + "|Many|1|" + Net.NowS()));
+            Ok("a flood under many names: " + (a.Count - before), a.Count - before <= 6);
+            lock (a.Heard) a.Heard.RemoveAll(h => h == "Many");
+            Ok("rubbish does nothing", a.Count == before + 1);
+            for (int i = 0; i < 200; i++) a.Net.FromRelay(room.Topic, box("HERE|" + i.ToString("x16") + "|Fake|8.8.8.8:53|224.0.0.1:5000|" + Net.NowS()));
+            Ok("a room has a limit: " + a.Net.Friends().Count, a.Net.Friends().Count == 32);
+            // how often everyone pressed: the same for all, also for people who join later
+            var e1 = new Box("Eve", "memory", true, false); var f1 = new Box("Fay", "memory", true, false); var room2 = new Room(Room.NewCode());
+            e1.Net.Join(room2); f1.Net.Join(new Room(room2.Code)); Ok("two more", Wait(() => e1.Sees(1, true) && f1.Sees(1, true), 6000));
+            for (int i = 0; i < 3; i++) { e1.Net.Play(); Thread.Sleep(450); } f1.Net.Play(); Thread.Sleep(500);
+            Func<Box, string, int> count = (who, name) => who.Net.Friends().Where(q => q.Name == name).Select(q => q.Presses).DefaultIfEmpty(-1).First();
+            Ok("counts", count(f1, "Eve") == 3 && count(e1, "Fay") == 1 && e1.Net.Presses == 3 && f1.Count == 3);
+            var g1 = new Box("Gus", "memory", true, false); var h1 = new Box("Hal", "memory", true, true); g1.Net.Join(new Room(room2.Code)); h1.Net.Join(new Room(room2.Code));
+            Ok("late joiners see them", Wait(() => count(g1, "Eve") == 3 && count(g1, "Fay") == 1 && count(h1, "Eve") == 3 && count(h1, "Fay") == 1, 6000));
+            Ok("and start at 0", count(e1, "Gus") == 0 && count(e1, "Hal") == 0);
+            f1.Net.Join(new Room(room2.Code)); Ok("kept after joining again", Wait(() => count(e1, "Fay") == 1 && count(h1, "Fay") == 1, 6000));
+            // from an older version, without counts
+            Func<string, string> box2 = t => Convert.ToBase64String(room2.Seal(Encoding.UTF8.GetBytes(t)));
+            e1.Net.FromRelay(room2.Topic, box2("HERE|00000000000000aa|Old|-|-|" + Net.NowS())); e1.Net.FromRelay(room2.Topic, box2("PLAY|00000000000000aa|Old|7|" + Net.NowS()));
+            Ok("older versions count too", count(e1, "Old") == 7);
+            foreach (var t in new[] { "-5", "x", "99999999999", "" }) e1.Net.FromRelay(room2.Topic, box2("HERE|00000000000000aa|Old|-|-|" + Net.NowS() + "|" + t));
+            Ok("odd counts ignored", count(e1, "Old") == 7);
+            foreach (var q in new[] { e1, f1, g1, h1 }) q.Net.Dispose();
+            foreach (var q in new[] { a, b, c, d, x }) q.Net.Dispose();
+
+            // sound, silent
+            string wav = Path.Combine(Path.GetTempPath(), "tabsound test chime.wav"); Sound.WriteChime(wav);
+            Ok("chime file", new FileInfo(wav).Length > 40000);
+            if (!args.Contains("nosound"))
+            {
+            string err = Sound.Play(wav, 0); Ok("plays: " + err, err == null && Sound.Mode() == "playing");
+            Sound.SetVolume(2); Ok("louder while playing", Sound.Mode() == "playing" && Sound.Ask("volume") == "20");
+            Sound.SetVolume(1); Ok("quieter while playing", Sound.Mode() == "playing" && Sound.Ask("volume") == "10");
+            }
+            Ok("missing file", Sound.Play("Z:\\nothing.mp3", 0) != null);
+            Sound.Close(); File.Delete(wav);
+
+            // the slider: press anywhere, then drag, also past its ends
+            using (var sl = new Slider { Width = 220, Height = 32, Value = 50 })
+            {
+                int changes = 0, released = 0;
+                sl.Changed += () => changes++; sl.Released += () => released++;
+                Mouse(sl, 0x200, false, 30, 16); Ok("hover changes nothing", sl.Value == 50);
+                Mouse(sl, 0x201, true, 60, 4); Ok("press on the line: " + sl.Value, sl.Value == 25);
+                bool follows = true;
+                for (int i = 60; i <= 210; i++) { Mouse(sl, 0x200, true, i, 16); follows &= sl.Value == (int)Math.Round((i - 10) / 2.0); }
+                Ok("follows every pixel", follows && sl.Value == 100);
+                Mouse(sl, 0x200, true, 900, -50); Ok("past the right end", sl.Value == 100);
+                Mouse(sl, 0x200, true, -300, 90); Ok("past the left end", sl.Value == 0);
+                Mouse(sl, 0x200, true, 110, 16); Mouse(sl, 0x202, false, 110, 16); Ok("let go: " + released, sl.Value == 50 && released == 1);
+                Mouse(sl, 0x200, false, 20, 16); Ok("doesn't follow any more", sl.Value == 50 && changes > 70);
+            }
+
+            // nothing in the window covers anything else
+            string data = Path.Combine(Path.GetTempPath(), "tabsound test"); Directory.CreateDirectory(data);
+            Environment.SetEnvironmentVariable("TABSOUND_DATA", data);
+            using (var form = new MainForm(new[] { "--screenshot", "none" }))
+            {
+                form.PerformLayout();
+                if (args.Contains("slider")) using (var sl = new Slider { Size = new System.Drawing.Size(274, 32), BackColor = System.Drawing.Color.FromArgb(19, 21, 26), Accent = System.Drawing.Color.FromArgb(53, 208, 186), Line = System.Drawing.Color.FromArgb(62, 69, 82), Value = 45 })
+                using (var pic = new System.Drawing.Bitmap(274, 32)) { sl.DrawToBitmap(pic, sl.ClientRectangle); pic.Save("slider.png"); }
+                var all = form.Controls.Cast<System.Windows.Forms.Control>().Where(q => !(q is System.Windows.Forms.Panel)).ToArray();
+                foreach (var q in all)
+                {
+                    Ok("inside: " + q.GetType().Name + " " + q.Text + " " + q.Bounds, form.ClientRectangle.Contains(q.Bounds));
+                    foreach (var w in all) if (Array.IndexOf(all, q) < Array.IndexOf(all, w))
+                        Ok("overlap: " + q.GetType().Name + " " + q.Text + " " + q.Bounds + " / " + w.GetType().Name + " " + w.Text + " " + w.Bounds, !System.Drawing.Rectangle.Inflate(q.Bounds, 0, -1).IntersectsWith(System.Drawing.Rectangle.Inflate(w.Bounds, 0, -1))); // labels have an empty edge
+                }
+            }
+            Directory.Delete(data, true);
+
+            if (args.Contains("online"))
+            {
+                var p = new Box("One", "https://ntfy.sh", true, false); var s2 = new Box("Two", "https://ntfy.sh", true, false); var s3 = new Box("Three", "https://ntfy.sh", true, true);
+                bool found = false;
+                try
+                {
+                    using (var q = new System.Net.Sockets.UdpClient())
+                    {
+                        q.Client.ReceiveTimeout = 3000; q.Connect("stun.l.google.com", 19302);
+                        var t = Net.RandomBytes(12); q.Send(Stun.Request(t), 20); var any = new IPEndPoint(IPAddress.Any, 0);
+                        found = Stun.Parse(q.Receive(ref any), t) != null;
+                    }
+                }
+                catch (Exception ex) { Console.WriteLine("  " + ex.Message); }
+                Ok("internet address found", found);
+                var rr = new Room(Room.NewCode()); p.Net.Join(rr); Thread.Sleep(500); s2.Net.Join(new Room(rr.Code)); s3.Net.Join(new Room(rr.Code));
+                Ok("meet through the real relay", Wait(() => p.Net.Friends().Count == 2 && s2.Net.Friends().Count == 2 && s3.Net.Friends().Count == 2, 20000));
+                Ok("then talk directly", Wait(() => p.Net.Friends().Any(f => f.Name == "Two" && f.Direct) && s2.Net.Friends().Any(f => f.Name == "One" && f.Direct), 8000));
+                p.Net.Play(); Ok("direct play", Wait(() => s2.Count == 1, 2000));
+                var sw = System.Diagnostics.Stopwatch.StartNew(); Ok("relay play", Wait(() => s3.Count == 1, 6000)); Console.WriteLine("  relay took about " + sw.ElapsedMilliseconds + " ms");
+                Thread.Sleep(1500); Ok("no doubles", s2.Count == 1 && s3.Count == 1);
+                foreach (var q in new[] { p, s2, s3 }) q.Net.Dispose();
+            }
+            Console.WriteLine(good + " ok, " + bad + " failed");
+            return bad;
+        }
+    }
+}
