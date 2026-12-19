@@ -108,89 +108,18 @@ namespace PartySoundboard
 
         // ---- text
 
-        // Segoe UI is in every Windows. Inter comes inside the program. Only what Letters names is in it; names and sounds in
-        // other scripts use Segoe UI then too, which Windows completes from its other fonts.
-        public static readonly string[] Fonts = { "Segoe UI", "Inter" };
-        static readonly PrivateFontCollection ours = new PrivateFontCollection();
-        static readonly FontFamily inter = Load("Inter-Regular.ttf", "Inter"), semi = Load("Inter-SemiBold.ttf", "Inter SemiBold");
-        static readonly Dictionary<string, Font> made = new Dictionary<string, Font>();
-        static bool useInter;
-
-        /// The chosen font.
-        public static string FontName { get { return Fonts[useInter ? 1 : 0]; } }
-
-        /// Texts that are drawn from now on use it; Refont tells the labels and text boxes.
-        public static void UseFont(string name)
-        {
-            useInter = name == Fonts[1] && inter != null && semi != null;
-            if (Changed != null) Changed();
-        }
-
-        /// From, to, from, to...: Latin, Greek, Cyrillic, Vietnamese, punctuation, currencies and arrows.
-        const string Letters = "\u0020\u007E\u00A0\u00AC\u00AE\u0148\u014A\u01C3\u01C5\u0250\u0386\u038A\u038E\u03A1\u03A3\u03CE\u0400\u0479\u0480\u049D\u04A0\u04FF"
-            + "\u1E00\u1E9B\u1EA0\u1EFF\u2010\u2027\u202F\u203A\u20A0\u20AF\u2190\u2199";
-
-        [DllImport("gdi32.dll")]
-        static extern IntPtr AddFontMemResourceEx(IntPtr font, uint size, IntPtr reserved, out uint count);
-
-        /// Null if it can't be used; then Segoe UI takes its place.
-        static FontFamily Load(string file, string name)
-        {
-            try
-            {
-                var m = new MemoryStream();
-                using (var s = typeof(Look).Assembly.GetManifestResourceStream(file)) s.CopyTo(m);
-                byte[] b = m.ToArray();
-                IntPtr p = Marshal.AllocCoTaskMem(b.Length); // stays: Windows reads it as long as the program runs
-                Marshal.Copy(b, 0, p, b.Length);
-                uint count;
-                if (AddFontMemResourceEx(p, (uint)b.Length, IntPtr.Zero, out count) == IntPtr.Zero) return null; // for Windows, which draws the text
-                ours.AddMemoryFont(p, b.Length); // for the Font objects
-                return ours.Families.FirstOrDefault(f => f.Name == name);
-            }
-            catch (Exception) { return null; }
-        }
-
-        static Font Make(bool inInter, bool bold, float size)
-        {
-            var f = bold ? semi : inter;
-            return inInter && f != null ? new Font(f, size) : new Font(bold ? "Segoe UI Semibold" : "Segoe UI", size);
-        }
-
-        public static Font Body(float size) { return Make(useInter, false, size); }
-        public static Font Bold(float size) { return Make(useInter, true, size); }
-        public static Font Sample(string name, float size) { return Make(name == Fonts[1], false, size); }
+        public static Font Body(float size) { return new Font("Segoe UI", size); }
+        public static Font Bold(float size) { return new Font("Segoe UI Semibold", size); }
         public static Font Mono(float size, bool bold) { return new Font("Consolas", size, bold ? FontStyle.Bold : FontStyle.Regular); }
 
-        /// Whether Inter has this letter.
-        public static bool Has(char c)
+        /// Letters that are surely in the font. From, to, from, to...: Latin, Greek, Cyrillic, Vietnamese, punctuation and arrows.
+        const string Letters = "\u0020\u007E\u00A0\u024F\u0386\u03CE\u0400\u04FF\u1E00\u1EFF\u2010\u2027\u202F\u203A\u20AC\u20AC\u2190\u2195";
+
+        static bool Has(char c)
         {
             if (c < ' ') return true; // a new line
             for (int i = 0; i < Letters.Length; i += 2) if (c >= Letters[i] && c <= Letters[i + 1]) return true;
             return false;
-        }
-
-        /// The font for a text: f in the font that is chosen now, or in Segoe UI if the text has letters that Inter doesn't.
-        public static Font For(string t, Font f)
-        {
-            string name = f.Name;
-            bool bold = name == "Inter SemiBold" || name == "Segoe UI Semibold";
-            if (!bold && name != Fonts[0] && name != Fonts[1]) return f; // the one for codes and keys
-            bool inInter = useInter && (t ?? "").All(Has);
-            if (inInter == name.StartsWith(Fonts[1])) return f;
-            string key = (inInter ? "Inter " : "Segoe ") + (bold ? "bold " : "") + f.Size;
-            Font other;
-            if (!made.TryGetValue(key, out other)) made[key] = other = Make(inInter, bold, f.Size);
-            return other;
-        }
-
-        /// Everything in there takes the chosen font. (What is drawn with Draw asks for it each time.)
-        public static void Refont(Control c)
-        {
-            var label = c as Words;
-            if (label != null) label.Suit();
-            else if (c is TextBox) c.Font = For("", c.Font);
-            foreach (Control x in c.Controls) Refont(x);
         }
 
         // Text looks as it does in a browser: the letters keep their own shapes and widths, also where those end between two
@@ -221,13 +150,12 @@ namespace PartySoundboard
 
         public static int Width(Graphics g, string t, Font f)
         {
-            f = For(t, f);
             if (!(t ?? "").All(Has)) return TextRenderer.MeasureText(g, t, f, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width;
             return string.IsNullOrEmpty(t) ? 0 : (int)Math.Ceiling(meter.MeasureString(t, f, PointF.Empty, whole).Width);
         }
 
         /// How wide a label has to be for this text.
-        public static int Need(string t, Font f) { return Width(meter, t, f) + 2 * Inset(For(t, f)); }
+        public static int Need(string t, Font f) { return Width(meter, t, f) + 2 * Inset(f); }
 
         /// The text in lines of that width; whatever is left after so many lines is all in the last one.
         public static List<string> Wrap(string t, Font f, int width, int most)
@@ -246,10 +174,7 @@ namespace PartySoundboard
         }
 
         /// Every text the app draws itself goes through here.
-        public static void Draw(Graphics g, string t, Font f, Rectangle r, Color c, TextFormatFlags flags) { DrawIn(g, t, For(t, f), r, c, flags); }
-
-        /// The same in exactly this font, whichever is chosen.
-        public static void DrawIn(Graphics g, string t, Font f, Rectangle r, Color c, TextFormatFlags flags)
+        public static void Draw(Graphics g, string t, Font f, Rectangle r, Color c, TextFormatFlags flags)
         {
             if (string.IsNullOrEmpty(t)) return;
             g.TextRenderingHint = TextRenderingHint.AntiAlias;
@@ -512,14 +437,9 @@ namespace PartySoundboard
         static int Colorref(Color c) { return c.R | c.G << 8 | c.B << 16; }
     }
 
-    /// A label that is drawn like everything else, in a font that has its letters.
+    /// A label that is drawn like everything else.
     public class Words : Label
     {
-        public void Suit() { var f = Look.For(Text, Font); if (f != Font) Font = f; }
-
-        protected override void OnTextChanged(EventArgs e) { Suit(); base.OnTextChanged(e); }
-        protected override void OnFontChanged(EventArgs e) { base.OnFontChanged(e); Suit(); }
-
         public override Size GetPreferredSize(Size room)
         {
             return AutoSize ? new Size(Look.Need(Text, Font), Look.Pitch(Font)) : base.GetPreferredSize(room);
@@ -925,40 +845,6 @@ namespace PartySoundboard
             if (Checked) using (var p = new Pen(Look.Head, 2)) g.DrawEllipse(p, c - r - 3.5f, c - r - 3.5f, 2 * r + 7, 2 * r + 7);
             else if (over) using (var p = new Pen(Look.Off, 1.5f)) g.DrawEllipse(p, c - r - 3.5f, c - r - 3.5f, 2 * r + 7, 2 * r + 7);
             if (Focused && ShowFocusCues) using (var p = new Pen(Look.Acc, 2)) g.DrawEllipse(p, 1, 1, Width - 2, Height - 2);
-        }
-    }
-
-    /// A font in Settings, its name written in it. One of a group, like option buttons.
-    public class FontChoice : RadioButton
-    {
-        readonly Font sample;
-        bool over;
-
-        public FontChoice(string name, int x, int y, int w, int h)
-        {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            AutoSize = false;
-            Text = name;
-            sample = Look.Sample(name, 9.75f);
-            Location = new Point(x, y);
-            Size = new Size(w, h);
-            Cursor = Cursors.Hand;
-        }
-
-        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); over = true; Invalidate(); }
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); over = false; Invalidate(); }
-        protected override void OnCheckedChanged(EventArgs e) { base.OnCheckedChanged(e); Invalidate(); }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            g.Clear(BackColor);
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            Look.Fill(g, Checked ? Look.AccSoft : over ? Look.RowHover : Look.Bg, new RectangleF(0, 0, Width, Height), Look.Radius);
-            if (Checked) Look.Outline(g, Look.Acc, 2, new RectangleF(1, 1, Width - 2, Height - 2), Look.Radius - .5f, false);
-            else Look.Outline(g, over ? Look.Off : Look.Stroke, 1, new RectangleF(0.5f, 0.5f, Width - 1, Height - 1), Look.Radius, false);
-            Look.DrawIn(g, Text, sample, new Rectangle(0, 0, Width, Height), Checked ? Look.Head : Look.Soft, Look.OneLine | TextFormatFlags.HorizontalCenter);
-            if (Focused && ShowFocusCues) Look.Focus(g, Look.Head, new RectangleF(4, 4, Width - 8, Height - 8), Look.Radius - 3);
         }
     }
 

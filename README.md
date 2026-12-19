@@ -29,8 +29,7 @@ A small Windows app: one file, no installer, no account. (It used to be called T
   delay), how many times everyone has pressed a key since opening PartySoundboard, and what was played lately.
 - Turn on **Closing hides it in the tray** in Settings to keep it going without the window. Click its icon next to the
   clock to open it again; right-click it to quit.
-- Settings also has six colour pairs, from Blurple to Mono, and two fonts, Segoe UI and Inter. The window is black, for
-  OLED screens too.
+- Settings also has six colour pairs, from Blurple to Mono. The window is black, for OLED screens too.
 - If it does nothing in a game that runs as administrator, start PartySoundboard as administrator too.
 
 ### Your sounds
@@ -116,7 +115,7 @@ On GitHub, the version comes from the release's tag (like `v2.0`); otherwise fro
 | --- | --- |
 | `MainWindow.cs` | the window with its pages, the settings, the start |
 | `SoundsWindow.cs` | the Sounds page |
-| `Look.cs` | the font, the colours and colour pairs, the dark window frame, and the buttons, switches, cards and fields it draws |
+| `Look.cs` | the text, the colours and colour pairs, the dark window frame, and the buttons, switches, cards and fields it draws |
 | `Dashboard.cs` | the numbers, recent plays and pictures of the Room page |
 | `Keys.cs` | noticing the keys |
 | `Sounds.cs` | sound files and playing them |
@@ -128,9 +127,5 @@ On GitHub, the version comes from the release's tag (like `v2.0`); otherwise fro
 
 ## License
 
-[MIT](LICENSE), except for two things that come with it:
-
-- `src/sound.wav`: that clip comes from someone else's video, belongs to its creator and is not covered by this license.
-- The font [Inter](https://rsms.me/inter/) (`src/Inter-Regular.ttf` and `src/Inter-SemiBold.ttf`, version 4.1, cut down to
-  Latin, Greek and Cyrillic letters): copyright 2016 The Inter Project Authors, under the
-  [SIL Open Font License 1.1](src/Inter-LICENSE.txt).
+[MIT](LICENSE), except for `src/sound.wav`: that clip comes from someone else's video, belongs to its creator and is
+not covered by this license.

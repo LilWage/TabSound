@@ -16,7 +16,7 @@ namespace PartySoundboard
 {
     public class Settings
     {
-        public string Name = "", Sound = "", LastCode = "", Colours = "Blurple", Font = "";
+        public string Name = "", Sound = "", LastCode = "", Colours = "Blurple";
         public int Volume = 70;
         public bool TabOn = true, Hide, Tray, TrayTold;
         public string[] Keys = new string[SoundsWindow.Rows];              // "1.49:airhorn (12ab34cd).mp3"
@@ -89,7 +89,6 @@ namespace PartySoundboard
                     else if (k == "tray") { s.Tray = v != "off"; s.TrayTold = v == "told"; }
                     else if (k == "tab") s.TabOn = v != "off";
                     else if (k == "colours") s.Colours = v;
-                    else if (k == "font") s.Font = v;
                     else if (k == "refused") s.Refused.AddRange(v.Split(',').Where(SoundRef.IsHash).Take(300));
                     else if (k.StartsWith("key") && int.TryParse(k.Substring(3), out n) && n >= 1 && n <= s.Keys.Length) s.Keys[n - 1] = v;
                 }
@@ -124,7 +123,6 @@ namespace PartySoundboard
             add("tray", !Tray ? "off" : TrayTold ? "told" : "on");
             add("tab", TabOn ? "on" : "off");
             add("colours", Colours);
-            add("font", Font);
             for (int i = 0; i < Keys.Length; i++) if (!string.IsNullOrEmpty(Keys[i])) add("key" + (i + 1), Keys[i]);
             if (Refused.Count > 0) add("refused", string.Join(",", Refused));
             bool done = false;
@@ -465,7 +463,6 @@ namespace PartySoundboard
             local = args.Contains("--local");
             for (int i = 0; i + 1 < args.Length; i++) if (args[i] == "--screenshot") screenshot = args[i + 1];
             Look.Use(Look.Find(cfg.Colours));
-            Look.UseFont(cfg.Font);
             Text = "PartySoundboard";
             ClientSize = new Size(940, 548);
             FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -822,7 +819,7 @@ namespace PartySoundboard
             p.Controls.Add(privacy);
 
             p.Controls.Add(Section("Updates", R, 58));
-            var upd = new Card(R, 80, RW, 142, "") { AccessibleName = "Updates" };
+            var upd = new Card(R, 80, RW, 150, "") { AccessibleName = "Updates" };
             upd.Paint += (s, e) =>
             {
                 var g = e.Graphics;
@@ -842,31 +839,12 @@ namespace PartySoundboard
             upd.Controls.Add(Look.Text("Nothing is installed without your click.", 11, 116, 9f, Look.Dim, false));
             p.Controls.Add(upd);
 
-            p.Controls.Add(Section("Font", R, 234));
-            var fonts = new Card(R, 256, RW, 56, "") { AccessibleName = "Font" };
-            int half = (RW - 24 - 8) / Look.Fonts.Length;
-            for (int i = 0; i < Look.Fonts.Length; i++)
-            {
-                var choice = new FontChoice(Look.Fonts[i], 12 + i * (half + 8), 12, half, 32) { Checked = Look.Fonts[i] == Look.FontName };
-                choice.CheckedChanged += (s, e) =>
-                {
-                    var me = (FontChoice)s;
-                    if (!me.Checked || Look.FontName == me.Text) return;
-                    cfg.Font = me.Text;
-                    cfg.Save();
-                    Look.UseFont(me.Text);
-                    Header(); // its width
-                };
-                fonts.Controls.Add(choice);
-            }
-            p.Controls.Add(fonts);
-
-            p.Controls.Add(Section("About", R, 324));
-            var about = new Card(R, 346, RW, 182, "") { AccessibleName = "About" };
+            p.Controls.Add(Section("About", R, 242));
+            var about = new Card(R, 264, RW, 202, "") { AccessibleName = "About" };
             about.Controls.Add(Look.Para("It listens only for Tab and the keys you set. Other keys are ignored and never leave this PC.", 12, 12, RW - 24, 58, 9.75f, Look.Fg));
             about.Controls.Add(Look.Para("Messages and files are encrypted with keys made from the room code.", 12, 74, RW - 24, 36, 9f, Look.Dim));
             about.Controls.Add(Look.Text("PartySoundboard " + Updater.Current, 11, 116, 9f, Look.Dim, false));
-            var code = Look.Btn("See the code on GitHub", 12, 138, RW - 24, 32, false);
+            var code = Look.Btn("See the code on GitHub", 12, 158, RW - 24, 32, false);
             code.Click += (s, e) => { try { Process.Start("https://github.com/LilWage/TabSound"); } catch { Status("Couldn't open the browser.", true); } };
             about.Controls.Add(code);
             p.Controls.Add(about);
@@ -921,10 +899,9 @@ namespace PartySoundboard
             if (lblStatus.ForeColor != c) lblStatus.ForeColor = c;
         }
 
-        /// Everything that keeps a colour of the palette, or a font, takes the new one.
+        /// Everything that keeps a colour of the palette takes the new one.
         void Recolour()
         {
-            Look.Refont(this);
             if (trkVol != null) trkVol.Accent = Look.Acc;
             if (lblVol != null) lblVol.ForeColor = Look.AccLight;
             if (lblColours != null) lblColours.Text = Look.Current.Name + ": " + Look.Current.Note;
