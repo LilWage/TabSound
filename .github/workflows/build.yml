@@ -1,5 +1,6 @@
-# Builds and checks TabSound on every change. When a release is published, adds TabSound.zip to it,
-# made from exactly the code of that release.
+# Builds and checks PartySoundboard on every change. When a release is published, adds PartySoundboard.zip to it,
+# made from exactly the code of that release, and TabSound.zip: the same program under its old name, which is
+# what TabSound v1 looks for when it updates itself.
 name: Build
 
 on:
@@ -16,7 +17,7 @@ jobs:
   build:
     runs-on: windows-latest
     permissions:
-      contents: write # to add the zip to a release
+      contents: write # to add the zips to a release
     steps:
       - uses: actions/checkout@v4
 
@@ -31,16 +32,18 @@ jobs:
       - name: Pack
         shell: pwsh
         run: |
-          New-Item -ItemType Directory TabSound | Out-Null
-          Copy-Item src/TabSound.exe, LICENSE TabSound
-          Copy-Item README.md TabSound/README.txt
-          Compress-Archive TabSound TabSound.zip
-          "SHA-256 of TabSound.exe: $((Get-FileHash src/TabSound.exe).Hash)"
+          foreach ($name in 'PartySoundboard', 'TabSound') {
+            New-Item -ItemType Directory $name | Out-Null
+            Copy-Item "src/$name.exe", LICENSE $name
+            Copy-Item README.md "$name/README.txt"
+            Compress-Archive $name "$name.zip"
+          }
+          "SHA-256 of PartySoundboard.exe: $((Get-FileHash src/PartySoundboard.exe).Hash)"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: TabSound
-          path: TabSound
+          name: PartySoundboard
+          path: PartySoundboard
 
       - name: Add to the release
         if: github.event_name == 'release'
@@ -48,4 +51,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload $env:TAG TabSound.zip --clobber
+        run: gh release upload $env:TAG PartySoundboard.zip TabSound.zip --clobber
