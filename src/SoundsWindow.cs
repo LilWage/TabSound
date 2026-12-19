@@ -242,13 +242,14 @@ namespace PartySoundboard
         void Choose(int i)
         {
             StopCapture(Hint, false);
-            using (var d = new OpenFileDialog { Title = "Choose a sound", Filter = "Sounds|*.mp3;*.wav", InitialDirectory = At(i).Sound != null && Directory.Exists(library.Folder) ? library.Folder : "" })
+            using (var d = new OpenFileDialog { Title = "Choose a sound", Filter = Converter.Filter, InitialDirectory = At(i).Sound != null && Directory.Exists(library.Folder) ? library.Folder : "" })
                 if (d.ShowDialog(this) == DialogResult.OK) SetSound(i, d.FileName);
         }
 
         public bool SetSound(int i, string path)
         {
             SoundFile s;
+            Cursor.Current = Cursors.WaitCursor; // a long one takes a moment to convert
             try { s = library.Add(path); }
             catch (InvalidDataException ex) { Say(ex.Message, true); return false; }
             catch (Exception) { Say("That file couldn't be copied. Is the disk full or write-protected?", true); return false; }
@@ -268,6 +269,7 @@ namespace PartySoundboard
             StopCapture(Hint, false);
             int done = 0, left = 0;
             string error = null;
+            Cursor.Current = Cursors.WaitCursor;
             foreach (string f in files)
             {
                 int i = done == 0 && row >= 0 ? row : Array.FindIndex(keys, k => k.Sound == null && k.Missing == "");

@@ -38,7 +38,8 @@ added below it:
 
 ▶ plays it only for you, ✕ empties the row (or gives Tab its default clip back). Changes are saved right away.
 
-Sounds can be mp3 or wav files of up to 1.9 MB, which is about two minutes of mp3. They are copied into the `sounds`
+Almost any sound file works, like mp3, wav, ogg (also voice messages), m4a, flac or wma, and the sound of a video like mp4. Up
+to about two minutes fit. Whatever friends couldn't play is converted to mp3 or wav on your PC. A copy is kept in the `sounds`
 folder next to the program, so the original can be moved or deleted.
 
 ### Sounds from friends
@@ -54,8 +55,8 @@ PartySoundboard asks GitHub for a newer version when it starts, and every 12 hou
 corner turns into **Update to v...**. One click downloads it, checks it against GitHub's checksum, swaps the program
 and starts it again. Your name, room, keys, sounds and other settings stay. Nothing is installed without that click.
 
-TabSound v1.2 and later updates to PartySoundboard the same way. `TabSound.exe` then only opens `PartySoundboard.exe`, so
-old shortcuts still work; you can delete it. Friends who still have TabSound can be in the same room, but they only
+To move on from TabSound, download `PartySoundboard.zip` once and put `PartySoundboard.exe` into the old folder: name, room
+and Tab sound stay. Friends who still have TabSound can be in the same room, but they only
 hear Tab, with their own sound, and none of the other keys.
 
 ## Is it a keylogger?
@@ -96,8 +97,7 @@ You can check that: in [`src/Keys.cs`](src/Keys.cs) `RawKeys` receives the keys 
 ## Build it yourself
 
 Double-click [`src/build.bat`](src/build.bat). It uses the C# compiler that comes with Windows; nothing needs
-to be installed. The result is `src/PartySoundboard.exe` (and the same program as `TabSound.exe`, for updates from
-TabSound).
+to be installed. The result is `src/PartySoundboard.exe`.
 
 `src/test.bat` builds and runs the checks. They stay on your PC; `test.bat online` also tries the real relay and
 GitHub.
@@ -110,6 +110,7 @@ On GitHub, the version comes from the release's tag (like `v2.0`); otherwise fro
 | `SoundsWindow.cs` | the window for the sounds |
 | `Keys.cs` | noticing the keys |
 | `Sounds.cs` | sound files and playing them |
+| `Convert.cs`, `Vorbis.cs` | turning other files into mp3 or wav |
 | `Net.cs` | rooms, encryption, connections |
 | `Sharing.cs` | sending sound files to friends |
 | `Updater.cs` | updates |

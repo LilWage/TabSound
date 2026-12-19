@@ -170,11 +170,14 @@ namespace PartySoundboard
             return new SoundFile { Path = path, Ref = new SoundRef { Hash = SoundFormat.Hash(b), Ext = ext, Size = b.Length, Title = TitleOf(path) } };
         }
 
-        /// Copies a file into the folder, so it still works when the original is moved or deleted.
+        /// Copies a file into the folder, as mp3 or wav, so it still works when the original is moved or deleted.
         public SoundFile Add(string path)
         {
-            var s = Describe(path);
-            return Keep(Read(path), s.Ref);
+            var i = new FileInfo(path);
+            if (!i.Exists) throw new InvalidDataException("That file isn't there.");
+            byte[] b = i.Length <= SoundFormat.MaxSize ? Read(path) : null;
+            if (SoundFormat.Of(b) == null) b = Converter.Convert(path); // another kind, or too big as it is
+            return Keep(b, new SoundRef { Hash = SoundFormat.Hash(b), Ext = SoundFormat.Of(b), Size = b.Length, Title = TitleOf(path) });
         }
 
         /// The sound that comes with the program, as a file of the folder.

@@ -95,7 +95,7 @@ namespace PartySoundboard
             var a = lib.Add(mine); File.Delete(mine);
             Ok("a copy is kept", File.Exists(a.Path) && a.Ref.Title == "air horn.txt" && Path.GetDirectoryName(a.Path) == sounds && lib.Find(a.Ref.Hash) == a && lib.Bytes(a.Path).SequenceEqual(wav));
             var again = new Library(sounds); again.Load(); var f = again.Find(a.Ref.Hash); Ok("found again", f != null && f.Ref.Title == "air horn.txt" && f.Ref.Pack() == a.Ref.Pack());
-            string big = Path.Combine(dir, "big.wav"); File.WriteAllBytes(big, Tone(440, 130000)); string why = null; try { lib.Add(big); } catch (InvalidDataException ex) { why = ex.Message; } Ok("too big: " + why, why != null && why.StartsWith("Too big: 2.0 MB"));
+            string big = Path.Combine(dir, "big.wav"); File.WriteAllBytes(big, Tone(440, 130000)); string why = null; try { lib.Add(big); } catch (InvalidDataException ex) { why = ex.Message; } Ok("too big: " + why, why != null && why == (Converter.HasWindowsDecoders ? "Too long: 2:10. The most is 2:00." : "Windows can't convert that here. Use mp3 or wav."));
             string txt = Path.Combine(dir, "t.mp3"); File.WriteAllText(txt, new string('x', 500)); why = null; try { lib.Add(txt); } catch (InvalidDataException ex) { why = ex.Message; } Ok("not a sound: " + why, why != null);
             File.WriteAllText(Path.Combine(sounds, "notes.txt"), "hello"); File.WriteAllBytes(Path.Combine(sounds, "by hand.wav"), Tone(300, 100)); var third = new Library(sounds); third.Load(); Ok("files put there by hand", third.Find(SoundFormat.Hash(Tone(300, 100))) != null);
             byte[] other = Tone(600, 200); var want = new SoundRef { Hash = SoundFormat.Hash(other), Ext = "wav", Size = other.Length, Title = "..\\..\\x" };
@@ -195,6 +195,108 @@ namespace PartySoundboard
             ben.Net.Name = new string('\u4E16', 24); ben.Net.SetMine(Enumerable.Range(0, 12).Select(i => new SoundRef { Hash = i.ToString("x20"), Ext = "wav", Size = 1945000, Title = new string('\u4E16', 24) }));
             ann.Net.Join(new Room(room.Code)); Ok("longest message: " + longest, Wait(() => ann.Net.Shared().Any(o => o.Sounds.Length == 12), 15000) && longest > 1000 && longest <= 2048);
             foreach (var q in new[] { ann, ben, cy }) q.Net.Dispose(); relay.Stop();
+        }
+
+        // ---- other kinds of files
+
+        /// Packets in an .ogg file, some over several pages.
+        static byte[] MakeOgg(byte[][] packets, long granule, int serial = 7)
+        {
+            var lace = new List<int>(); var body = new List<byte>(); var m = new MemoryStream(); var w = new BinaryWriter(m); int page = 0; bool goesOn = false;
+            Action<bool> flush = last => { w.Write(Encoding.ASCII.GetBytes("OggS")); w.Write((byte)0); w.Write((byte)((goesOn ? 1 : 0) | (page == 0 ? 2 : 0) | (last ? 4 : 0))); w.Write(last ? granule : 0L); w.Write(serial); w.Write(page++); w.Write(0); w.Write((byte)lace.Count); foreach (int l in lace) w.Write((byte)l); w.Write(body.ToArray()); lace.Clear(); body.Clear(); };
+            for (int i = 0; i < packets.Length; i++)
+            {
+                int at = 0;
+                while (true) { int n = Math.Min(255, packets[i].Length - at); lace.Add(n); body.AddRange(packets[i].Skip(at).Take(n)); at += n; if (lace.Count == 255) { flush(false); goesOn = n == 255; } if (n < 255) break; }
+                if (i < 2 && lace.Count > 0) { flush(false); goesOn = false; } // headers have pages of their own
+            }
+            flush(true); return m.ToArray();
+        }
+
+        static byte[] SilentOpus(int packets, int channels)
+        {
+            var head = Encoding.ASCII.GetBytes("OpusHead").Concat(new byte[] { 1, (byte)channels, 0x38, 1, 0x80, 0xBB, 0, 0, 0, 0, 0 }).ToArray(); // skips 312
+            byte toc = (byte)(0xF8 | (channels == 2 ? 4 : 0));
+            return MakeOgg(new[] { head, Encoding.ASCII.GetBytes("OpusTags\0\0\0\0\0\0\0\0") }.Concat(Enumerable.Repeat(new byte[] { toc, 0xFF, 0xFE }, packets)).ToArray(), packets * 960 - 100);
+        }
+
+        class BitWriter
+        {
+            readonly List<byte> b = new List<byte>(); int at;
+            public BitWriter Add(long v, int n) { for (int i = 0; i < n; i++, at++) { if ((at & 7) == 0) b.Add(0); if ((v >> i & 1) != 0) b[at >> 3] |= (byte)(1 << (at & 7)); } return this; }
+            public BitWriter Name(int type) { Add(type, 8); foreach (char c in "vorbis") Add(c, 8); return this; }
+            public byte[] Bytes { get { return b.ToArray(); } }
+        }
+
+        /// A small but complete Vorbis file: blocks of 256, the given steps (0 to 3 for -1 to 2) times a flat curve.
+        static byte[] SmallVorbis(int[][] blocks, int curve)
+        {
+            var h = new BitWriter().Name(1).Add(0, 32).Add(1, 8).Add(44100, 32).Add(0, 32).Add(0, 32).Add(0, 32).Add(8, 4).Add(8, 4).Add(1, 1);
+            var s = new BitWriter().Name(5).Add(1, 8);
+            s.Add(0x564342, 24).Add(1, 16).Add(2, 24).Add(0, 2).Add(0, 5).Add(0, 5).Add(0, 4);
+            s.Add(0x564342, 24).Add(1, 16).Add(4, 24).Add(0, 2); for (int i = 0; i < 4; i++) s.Add(1, 5);
+            s.Add(1, 4).Add(788L << 21 | 1 | 1L << 31, 32).Add(788L << 21 | 1, 32).Add(1, 4).Add(0, 1); for (int i = 0; i < 4; i++) s.Add(i, 2);
+            s.Add(0, 6).Add(0, 16).Add(0, 6).Add(1, 16).Add(0, 5).Add(0, 2).Add(7, 4);
+            s.Add(0, 6).Add(1, 16).Add(0, 24).Add(128, 24).Add(31, 24).Add(0, 6).Add(0, 8).Add(1, 3).Add(0, 1).Add(1, 8);
+            s.Add(0, 6).Add(0, 16).Add(0, 2).Add(0, 2).Add(0, 24).Add(0, 6).Add(0, 1).Add(0, 32).Add(0, 8).Add(1, 1);
+            var all = new List<byte[]> { h.Bytes, new BitWriter().Name(3).Add(0, 64).Add(1, 1).Bytes, s.Bytes };
+            foreach (var x in blocks) { var p = new BitWriter().Add(0, 1).Add(1, 1).Add(curve, 8).Add(curve, 8); for (int i = 0; i < 128; i++) { if (i % 32 == 0) p.Add(0, 1); p.Add(x[i] >> 1, 1).Add(x[i] & 1, 1); } all.Add(p.Bytes); }
+            return MakeOgg(all.ToArray(), (blocks.Length - 1) * 128);
+        }
+
+        /// How often it goes up through zero in a second.
+        static double Pitch(Pcm p) { int n = 0; for (int i = p.Channels; i < p.Samples.Length; i += p.Channels) if (p.Samples[i - p.Channels] < 0 && p.Samples[i] >= 0) n++; return n / p.Seconds; }
+        static string Why(Action a) { try { a(); return null; } catch (InvalidDataException ex) { return ex.Message; } }
+
+        static void ConvertChecks()
+        {
+            string dir = Temp("convert"); var lib = new Library(Path.Combine(dir, "sounds")); Func<string, byte[], string> put = (n, b) => { string p = Path.Combine(dir, n); File.WriteAllBytes(p, b); return p; };
+            // unpacking
+            var rnd = new Random(5); var parts = new[] { 30, 1, 0, 254, 255, 256, 510, 70000, 3 }.Select(n => { var b = new byte[n]; rnd.NextBytes(b); return b; }).ToArray(); byte[] ogg = MakeOgg(parts, 1234);
+            Func<byte[], byte[][]> un = b => new Ogg(b).Packets.ToArray(); Func<byte[][], byte[][], bool> same = (a, b) => a.Length == b.Length && a.Zip(b, (x, y) => x.SequenceEqual(y)).All(x => x);
+            Ok("ogg packets", same(un(ogg), parts) && new Ogg(ogg).LastGranule == 1234 && Ogg.Is(ogg)); Ok("after rubbish", same(un(new byte[99].Concat(ogg).ToArray()), parts)); Ok("only the first of two", same(un(ogg.Concat(MakeOgg(parts, 9, 8)).ToArray()), parts));
+            bool calm = true; for (int n = 0; n < ogg.Length; n += 37) try { un(ogg.Take(n).ToArray()); } catch (Exception) { calm = false; } Ok("cut off anywhere", calm);
+            Ok("opus lengths", Converter.OpusSamples(new byte[] { 0xFC }) == 960 && Converter.OpusSamples(new byte[] { 0x08 }) == 960 && Converter.OpusSamples(new byte[] { 0x19 }) == 5760 && Converter.OpusSamples(new byte[] { 0xE3, 0x83 }) == 360 && Converter.OpusSamples(new byte[0]) == 0);
+
+            // Vorbis, against the formulas in the specification
+            foreach (int n in new[] { 64, 256, 2048 })
+            {
+                var x = new float[n / 2]; for (int i = 0; i < x.Length; i++) x[i] = (float)rnd.NextDouble() - .5f; var y = new Vorbis.Mdct(n).Inverse(x); double off = 0;
+                for (int i = 0; i < n; i += n / 64) { double z = 0; for (int k = 0; k < n / 2; k++) z += x[k] * Math.Cos(2 * Math.PI / n * (i + .5 + n / 4.0) * (k + .5)); off = Math.Max(off, Math.Abs(z - y[i])); } Ok("transform " + n + " " + off, off < 1e-5);
+            }
+            var blocks = Enumerable.Range(0, 12).Select(_ => Enumerable.Range(0, 128).Select(i => i < 60 ? rnd.Next(4) : 1).ToArray()).ToArray(); var v = new float[12 * 128 + 128]; double gain = 1.0649863e-07 * Math.Pow(1 / 1.0649863e-07, 170 / 255.0);
+            for (int b = 0; b < 12; b++) for (int i = 0; i < 256; i++) { double z = 0; for (int k = 0; k < 128; k++) z += (blocks[b][k] - 1) * gain * Math.Cos(2 * Math.PI / 256 * (i + .5 + 64) * (k + .5)); double q = Math.Sin(Math.PI * (i + .5) / 256); v[b * 128 + i] += (float)(z * Math.Sin(Math.PI / 2 * q * q)); }
+            byte[] small = SmallVorbis(blocks, 170); string vf = put("small.ogg", small); var got = Converter.Decode(vf); int worst = got.Samples.Select((x, i) => Math.Abs(x - Converter.Short(v[128 + i] * 32767.0))).Max();
+            Ok("vorbis: " + got.Samples.Length + " samples, off by " + worst + ", loudest " + got.Samples.Max(), got.Rate == 44100 && got.Channels == 1 && got.Samples.Length == 11 * 128 && worst <= 1 && got.Samples.Max() > 3000);
+            calm = true; for (int i = 0; i < 400 && calm; i++) { var bad = (byte[])small.Clone(); for (int k = 0; k < 4; k++) bad[60 + rnd.Next(bad.Length - 60)] = (byte)rnd.Next(256); try { Converter.Decode(put("bad.ogg", bad)); } catch (InvalidDataException) { } catch (Exception ex) { calm = false; Console.WriteLine(ex); } } Ok("damaged files are only refused", calm);
+            var f1 = lib.Add(put("Small (12ab34cd).ogg", SmallVorbis(Enumerable.Repeat(blocks[0], 40).ToArray(), 170))); Ok("ogg becomes wav", f1.Ref.Ext == "wav" && f1.Ref.Title == "Small" && SoundFormat.Of(File.ReadAllBytes(f1.Path)) == "wav" && f1.Ref.Size == new FileInfo(f1.Path).Length);
+
+            // rates and channels
+            foreach (int rate in new[] { 8000, 11025, 16000, 22050, 96000 })
+            {
+                var x = new Pcm { Rate = rate, Channels = 1, Samples = Enumerable.Range(0, rate).Select(i => (short)(9000 * Math.Sin(2 * Math.PI * 440 * i / rate))).ToArray() }; var y = Converter.Simple(x);
+                double peak = y.Samples.Skip(1000).Take(y.Samples.Length - 2000).Max(q => Math.Abs((int)q)); Ok("rate " + rate + " to " + y.Rate + ": " + Pitch(y) + " Hz, " + peak, y.Rate == (rate % 11025 == 0 ? 44100 : 48000) && Math.Abs(Pitch(y) - 440) < 2 && Math.Abs(peak - 9000) < 60 && Math.Abs(y.Seconds - 1) < .001);
+            }
+            var six = Converter.Simple(new Pcm { Rate = 48000, Channels = 6, Samples = Enumerable.Range(0, 6000).Select(i => (short)(i % 6 == 0 ? 30000 : i % 6 == 2 ? 3000 : 0)).ToArray() }); Ok("six channels", six.Channels == 2 && six.Samples.Length == 2000 && six.Samples[0] == 21000 && six.Samples[1] == 1000);
+            Func<int, int, int, byte[]> song = (sec, rate, hz) => new Pcm { Rate = rate, Channels = 2, Samples = Enumerable.Range(0, sec * rate * 2).Select(i => (short)(9000 * Math.Sin(2 * Math.PI * hz * (i / 2) / rate))).ToArray() }.ToWav();
+            Ok("a wav as made here", SoundFormat.Of(song(1, 44100, 440)) == "wav");
+            if (Converter.HasWindowsDecoders)
+            {
+                foreach (int rate in new[] { 44100, 48000, 96000 })
+                {
+                    var f = lib.Add(put("song " + rate + ".wav", song(20, rate, 440))); var back = f.Ref.Ext == "mp3" ? Converter.Decode(f.Path) : null;
+                    Ok("large wav becomes mp3 " + rate + ": " + f.Ref.Size, back != null && f.Ref.Size < 400000 && Math.Abs(back.Seconds - 20) < .2 && Math.Abs(Pitch(back) - 440) < 3 && back.Channels == 2);
+                }
+                foreach (int ch in new[] { 1, 2 }) { var o = Converter.Decode(put("voice.ogg", SilentOpus(100, ch))); Ok("opus " + ch + ": " + o.Samples.Length, o.Rate == 48000 && o.Channels == ch && o.Samples.Length == (100 * 960 - 100 - 312) * ch); }
+                Ok("a long opus is refused early: " + Why(() => lib.Add(put("long.ogg", SilentOpus(50 * 200, 1)))), Why(() => lib.Add(put("long.ogg", SilentOpus(50 * 200, 1)))) == "Too long: 3:20. The most is 2:00.");
+                var two = song(118, 44100, 300); var l = lib.Add(put("two minutes.wav", two)); Ok("almost two minutes still fit: " + l.Ref.Size, l.Ref.Size <= SoundFormat.MaxSize && l.Ref.Ext == "mp3");
+            }
+            else Console.WriteLine("  (no Media Foundation on this Windows: some checks left out)");
+            string no = Converter.HasWindowsDecoders ? "That file has no sound that can be read." : "Windows can't convert that here. Use mp3 or wav.";
+            foreach (var q in new[] { "hello", "MZ this is a program", "" }) Ok("rubbish: " + q, Why(() => lib.Add(put("rubbish.mp3", Encoding.ASCII.GetBytes(q.PadRight(q == "" ? 0 : 5000))))) == no);
+            Ok("rubbish ogg", Why(() => lib.Add(put("rubbish.ogg", MakeOgg(parts, 5)))) == "That kind of ogg file can't be read."); Ok("not there", Why(() => lib.Add(Path.Combine(dir, "nothing.ogg"))) == "That file isn't there.");
+            Ok("nothing left in the temp folder", !Directory.GetFiles(Path.GetTempPath(), "PartySoundboard *").Any(x => DateTime.UtcNow - File.GetCreationTimeUtc(x) < TimeSpan.FromMinutes(1) && File.Exists(x) && new[] { ".mp3", ".webm" }.Contains(Path.GetExtension(x))));
+            Directory.Delete(dir, true);
         }
 
         /// What a review of v2.0 found.
@@ -367,7 +469,7 @@ namespace PartySoundboard
                 Press(w, cell(4, 0)); Type(w, 0x65, 0x11, 0x10, 0x12); Ok("longest: " + f.Bindings[4].Key.Name, f.Bindings[4].Key.Name == "Ctrl+Shift+Alt+Num 5"); Press(w, cell(5, 0)); Type(w, 0x1B); Ok("esc", !w.IsCapturing && f.Bindings[5].Key.IsNone); still("keys");
                 w.Drop(new[] { bruh }, 1); Ok("dropped on a row", cell(1, 1).Text == "bruh");
                 w.Drop(Enumerable.Range(0, 12).Select(i => file(i == 0 ? new string('W', 40) : "more " + i, 900 + i)).ToArray(), -1); Ok("dropped many: " + w.StatusText, f.Bindings.All(b => b.Sound != null) && w.StatusText == "All 10 rows are full. 4 left out."); still("full");
-                w.Drop(new[] { Path.Combine(data, "PartySoundboard.ini") }, 9); Ok("dropped rubbish: " + w.StatusText, w.StatusText.StartsWith("Only mp3")); still("rubbish");
+                w.Drop(new[] { Path.Combine(data, "PartySoundboard.ini") }, 9); Ok("dropped rubbish: " + w.StatusText, w.StatusText == "That file has no sound that can be read."); still("rubbish");
                 Press(w, cell(0, 2)); Ok("▶ plays it here", PumpUntil(() => Sound.Current == f.Bindings[0].Sound.Path, 2000) && f.Network.Presses == 0);
                 Ok("friends are told", PumpUntil(() => ben.From("Ann").Length == 5, 8000) && ben.From("Ann").Any(x => x.Title == "my horn"));
                 int before = ben.Box.Count; f.Press(new Combo(1, 0x31)); Ok("my key", PumpUntil(() => ben.Box.Count == before + 1 && ben.Box.Last != null && ben.Box.Last.Title == "my horn", 5000) && Sound.Current == f.Bindings[0].Sound.Path && f.StatusText == "You played my horn.");
@@ -391,7 +493,8 @@ namespace PartySoundboard
                 Ok("friends are asked", PumpUntil(() => ben.From("Ann").Any(x => x.Title == "own tab"), 8000));
                 PumpFor(450); ben.Net.Play(new SoundRef { Hash = Sound.DefaultHash, Ext = "wav", Size = 543084, Title = "sound" }, true);
                 Ok("not my own Tab sound: " + f.StatusText, PumpUntil(() => f.StatusText.EndsWith(" played sound."), 5000)); Ok("but that one", Sound.Current != f.TabKey.Sound.Path && Sound.Current != null && SoundFormat.Hash(File.ReadAllBytes(Sound.Current)) == Sound.DefaultHash);
-                string huge = Path.Combine(src, "huge.wav"); File.WriteAllBytes(huge, Tone(400, 130000)); Ok("too big: " + w.StatusText, !w.SetSound(T, huge) && w.StatusText.StartsWith("Too big")); tabRow("own tab");
+                string huge = Path.Combine(src, "huge.wav"); File.WriteAllBytes(huge, Tone(400, 130000)); Ok("too big: " + w.StatusText, !w.SetSound(T, huge) && w.StatusText.StartsWith("Too long: 2:10")); tabRow("own tab");
+                string voice = Path.Combine(src, "voice message.ogg"); File.WriteAllBytes(voice, SilentOpus(100, 1)); Ok("an ogg: " + w.StatusText, w.SetSound(T, voice) && f.TabKey.Sound.Path.EndsWith(".wav")); tabRow("voice message"); still("ogg"); w.SetSound(T, f.Sounds.Folder == null ? "" : file("own tab", 2200)); tabRow("own tab");
                 w.Drop(new[] { file("dropped", 2300) }, T); tabRow("dropped"); Ok("dropped on Tab, the others stay", f.TabKey.Key.Equals(Combo.Tab) && f.Bindings.All(b => b.Sound == null || b.Sound.Ref.Title != "dropped"));
                 string lost = f.TabKey.Sound.Path; Sound.Close(lost); File.Delete(lost); f.Press(Combo.Tab); PumpFor(50); tabRow("File is gone: choose again"); Ok("says so: " + f.StatusText, f.StatusText == "The Tab sound is gone. Choose it again in Sounds." && !tab(2).Enabled && tab(3).Enabled); Fits(f.StatusText); still("Tab sound gone");
                 Press(w, tab(3)); tabRow("scoreboard (default)"); f.Press(Combo.Tab); PumpFor(50); Ok("✕ brings the default back: " + w.StatusText, SoundFormat.Hash(File.ReadAllBytes(Sound.Current)) == Sound.DefaultHash && !tab(3).Enabled); Ok("nothing to ask friends then", PumpUntil(() => !ben.From("Ann").Any(x => x.Title == "dropped" || x.Title == "own tab"), 8000));
