@@ -764,14 +764,14 @@ namespace PartySoundboard
 
         void BuildSettings(Panel p)
         {
-            const int L = 16, LW = 572, R = 598, RW = 262;
+            const int L = 16, LW = 572, R = 598, RW = 262, T = 9; // a label at T has its text at 12, where the lines and buttons begin
             p.Controls.Add(Section("General", L, 58));
             var general = new Card(L, 80, LW, 232, "") { AccessibleName = "General" };
             general.Rule(56);
             general.Rule(112);
             general.Rule(168);
-            general.Controls.Add(Look.Text("Your name", 12, 9, 9.75f, Look.Head, false));
-            general.Controls.Add(Look.Text("What friends see in the room", 12, 29, 9f, Look.Dim, false));
+            general.Controls.Add(Look.Text("Your name", T, 9, 9.75f, Look.Head, false));
+            general.Controls.Add(Look.Text("What friends see in the room", T, 29, 9f, Look.Dim, false));
             var name = new Field(LW - 12 - 210, 11, 210, 34);
             txtName2 = name.Box;
             txtName2.AccessibleName = "Your name";
@@ -786,8 +786,8 @@ namespace PartySoundboard
             chkTray = new Toggle("Closing hides it in the tray", "Open it again from its icon next to the clock; right-click the icon to quit.", 0, 112, LW, cfg.Tray);
             chkTray.CheckedChanged += (s, e) => { cfg.Tray = chkTray.Checked; cfg.Save(); };
             general.Controls.Add(chkTray);
-            general.Controls.Add(Look.Text("Colours", 12, 177, 9.75f, Look.Head, false));
-            lblColours = Look.Line(12, 197, 300, 18, 9f, Look.Dim);
+            general.Controls.Add(Look.Text("Colours", T, 177, 9.75f, Look.Head, false));
+            lblColours = Look.Line(T, 197, 300, 18, 9f, Look.Dim);
             general.Controls.Add(lblColours);
             swatches = new Swatch[Look.Palettes.Length];
             for (int i = 0; i < swatches.Length; i++)
@@ -818,9 +818,9 @@ namespace PartySoundboard
                 if (net.Room != null) Status(cfg.Hide ? "Hidden. Your presses go through the relay now." : "Connecting to your friends directly again.", false);
             };
             privacy.Controls.Add(chkHide);
-            privacy.Controls.Add(Look.Text("Relay", 12, 65, 9.75f, Look.Head, false));
-            privacy.Controls.Add(Look.Para("When friends can't connect directly, presses go through ntfy.sh, which takes 250 messages a day from each connection.", 12, 85, 420, 32, 9f, Look.Dim));
-            lblRelay = Look.Line(LW - 12 - 140, 63, 140, 22, 9.75f, Look.GoodText);
+            privacy.Controls.Add(Look.Text("Relay", T, 65, 9.75f, Look.Head, false));
+            privacy.Controls.Add(Look.Para("When friends can't connect directly, presses go through ntfy.sh, which takes 250 messages a day from each connection.", T, 85, 420, 32, 9f, Look.Dim));
+            lblRelay = Look.Line(LW - T - 140, 63, 140, 22, 9.75f, Look.GoodText);
             lblRelay.TextAlign = ContentAlignment.MiddleRight;
             privacy.Controls.Add(lblRelay);
             p.Controls.Add(privacy);
@@ -842,14 +842,14 @@ namespace PartySoundboard
             btnUpdate = Look.Btn("Check for updates", 12, 72, RW - 24, 32, false);
             btnUpdate.Click += (s, e) => CheckUpdate(true);
             upd.Controls.Add(btnUpdate);
-            upd.Controls.Add(Look.Text("Nothing is installed without your click.", 11, 116, 9f, Look.Dim, false));
+            upd.Controls.Add(Look.Text("Nothing is installed without your click.", T, 116, 9f, Look.Dim, false));
             p.Controls.Add(upd);
 
             p.Controls.Add(Section("About", R, 242));
             var about = new Card(R, 264, RW, 202, "") { AccessibleName = "About" };
-            about.Controls.Add(Look.Para("It listens only for Tab and the keys you set. Other keys are ignored and never leave this PC.", 12, 12, RW - 24, 58, 9.75f, Look.Fg));
-            about.Controls.Add(Look.Para("Messages and files are encrypted with keys made from the room code.", 12, 74, RW - 24, 36, 9f, Look.Dim));
-            about.Controls.Add(Look.Text("PartySoundboard " + Updater.Current, 11, 116, 9f, Look.Dim, false));
+            about.Controls.Add(Look.Para("It listens only for Tab and the keys you set. Other keys are ignored and never leave this PC.", T, 12, RW - 2 * T, 58, 9.75f, Look.Fg));
+            about.Controls.Add(Look.Para("Messages and files are encrypted with keys made from the room code.", T, 74, RW - 2 * T, 36, 9f, Look.Dim));
+            about.Controls.Add(Look.Text("PartySoundboard " + Updater.Current, T, 116, 9f, Look.Dim, false));
             var code = Look.Btn("See the code on GitHub", 12, 158, RW - 24, 32, false);
             code.Click += (s, e) => { try { Process.Start("https://github.com/LilWage/TabSound"); } catch { Status("Couldn't open the browser.", true); } };
             about.Controls.Add(code);

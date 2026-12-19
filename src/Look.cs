@@ -285,9 +285,12 @@ namespace PartySoundboard
         {
             if (string.IsNullOrEmpty(t)) return;
             f = Sized(f);
+            var offset = g.PixelOffsetMode;
             InPixels(g, m =>
             {
                 g.TextRenderingHint = TextRenderingHint.AntiAlias;
+                g.TextContrast = 0; // light letters on black look thin and dull with more
+                g.PixelOffsetMode = PixelOffsetMode.None;
                 float[] e = m.Elements;
                 var box = new RectangleF(r.X * e[0] + e[4], r.Y * e[3] + e[5], r.Width * e[0], r.Height * e[3]);
                 if (!t.All(Has)) { TextRenderer.DrawText(g, t, f, Rectangle.Round(box), c, flags); return; } // finds the letters in other fonts; goes by the hint too
@@ -296,13 +299,17 @@ namespace PartySoundboard
                 if (!tooLong && (flags & TextFormatFlags.Right) != 0) x = box.Right - w;
                 else if (!tooLong && (flags & TextFormatFlags.HorizontalCenter) != 0) x = box.X + (box.Width - w) / 2;
                 if ((flags & TextFormatFlags.VerticalCenter) != 0) y += (box.Height - high) / 2;
-                y = (float)Math.Round(y + up) - up; // the letters stand on a whole pixel, so their feet are sharp
+                // Windows makes the letters whole pixels high. Put on whole pixels too, their lines across are sharp; half a
+                // pixel off, each is a blur over two.
+                y = (float)(Math.Round(y + up) - Math.Round(up));
+                x = (float)Math.Round(x);
                 using (var b = new SolidBrush(c))
                 {
                     if (tooLong) g.DrawString(t, f, b, new RectangleF(x, y, box.Width, high + 2), ended);
                     else g.DrawString(t, f, b, x, y, whole);
                 }
             });
+            g.PixelOffsetMode = offset;
         }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -781,10 +788,12 @@ namespace PartySoundboard
 
         public Toggle(string text, string note, int x, int y, int w, bool on)
         {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+            SetStyle(ControlStyles.Opaque, false);
             AutoSize = false;
             UseMnemonic = false;
             Cursor = Cursors.Hand;
+            BackColor = Color.Transparent; // the card's round corners and lines show
             ForeColor = Look.Head;
             Font = Look.Body(9.75f);
             Text = text;
@@ -812,9 +821,9 @@ namespace PartySoundboard
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            base.OnPaintBackground(e); // what is behind it
             int W, H;
             var g = Look.Start(e, this, out W, out H);
-            g.Clear(BackColor);
             var track = new RectangleF(W - 12 - TrackW, (H - TrackH) / 2f, TrackW, TrackH);
             Switch(g, track, Checked, over);
             if (Focused && ShowFocusCues) Look.Focus(g, Look.Acc, RectangleF.Inflate(track, 3, 3), TrackH / 2f + 3);
@@ -947,10 +956,12 @@ namespace PartySoundboard
             int W, H;
             var g = Look.Start(e, this, out W, out H);
             g.Clear(BackColor);
-            int tw = Text == "" ? 0 : Look.Width(g, Text, Font) + 20, y = H / 2;
+            int y = H / 2;
+            if (Text == "") { Look.Thin(g, Look.Edge, 0, y, W, 1); return; }
+            int tw = Look.Width(g, Text, Font) + 20;
             Look.Thin(g, Look.Edge, 0, y, (W - tw) / 2, 1);
-            if (tw > 0) Look.Thin(g, Look.Edge, (W + tw) / 2, y, W - (W + tw) / 2, 1);
-            if (tw > 0) Look.Draw(g, Text, Font, new Rectangle(0, 0, W, H), Look.Dim, Look.OneLine | TextFormatFlags.HorizontalCenter);
+            Look.Thin(g, Look.Edge, (W + tw) / 2, y, W - (W + tw) / 2, 1);
+            Look.Draw(g, Text, Font, new Rectangle(0, 0, W, H), Look.Dim, Look.OneLine | TextFormatFlags.HorizontalCenter);
         }
     }
 

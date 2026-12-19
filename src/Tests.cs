@@ -275,7 +275,7 @@ namespace PartySoundboard
             if (args.Length == 4 && args[0] == "update") return UpdateTests(args[1], args[2], args[3]);
             if (args.Length == 3 && args[0] == "ui") return UiTests(args[1], args[2] == "-" ? null : args[2]);
             if (args.Length == 3 && args[0] == "rename") return RenameTests(args[1], args[2]);
-            KeyChecks(); FileChecks(); ConvertChecks(); string pictures = args.Contains("pictures") ? Directory.CreateDirectory("pictures").FullName : null; if (pictures != null) TextSamples(Path.Combine(pictures, "text.png")); FontChecks(); FittingChecks(); ScaleChecks(pictures); ProgramChecks(pictures); if (!args.Contains("nosound")) OneAtATime(); ShareChecks(); ReviewChecks();
+            KeyChecks(); FileChecks(); ConvertChecks(); string pictures = args.Contains("pictures") ? Directory.CreateDirectory("pictures").FullName : null; FontChecks(); FittingChecks(); ScaleChecks(pictures); ProgramChecks(pictures); if (!args.Contains("nosound")) OneAtATime(); ShareChecks(); ReviewChecks();
             if (args.Contains("new")) { Console.WriteLine(good + " ok, " + bad + " failed"); return bad; }
             // room codes and sealing
             Ok("code tidy", Room.Normalize(" k7q2 m9xd-4ptw ") == "K7Q2-M9XD-4PTW");
