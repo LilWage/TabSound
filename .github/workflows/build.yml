@@ -1,0 +1,51 @@
+# Builds and checks TabSound on every change. When a release is published, adds TabSound.zip to it,
+# made from exactly the code of that release.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write # to add the zip to a release
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        shell: cmd
+        run: src\build.bat < nul
+
+      - name: Check
+        shell: cmd
+        run: src\test.bat nosound < nul
+
+      - name: Pack
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory TabSound | Out-Null
+          Copy-Item src/TabSound.exe, LICENSE TabSound
+          Copy-Item README.md TabSound/README.txt
+          Compress-Archive TabSound TabSound.zip
+          "SHA-256 of TabSound.exe: $((Get-FileHash src/TabSound.exe).Hash)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TabSound
+          path: TabSound
+
+      - name: Add to the release
+        if: github.event_name == 'release'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload $env:TAG TabSound.zip --clobber
