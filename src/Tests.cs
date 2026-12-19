@@ -16,16 +16,55 @@ namespace TabSound
         static void Ok(string what, bool cond) { if (cond) good++; else { bad++; Console.WriteLine("FAIL " + what); log.AppendLine("FAIL " + what); } }
         static bool Wait(Func<bool> f, int ms) { for (int i = 0; i < ms / 50; i++) { if (f()) return true; Thread.Sleep(50); } return f(); }
 
+        /// A small ntfy on this PC: counts messages and open lines.
+        class FakeRelay
+        {
+            readonly HttpListener web = new HttpListener();
+            readonly List<HttpListenerResponse> lines = new List<HttpListenerResponse>();
+            int next;
+            public int Messages;
+            public const string Url = "http://localhost:47822";
+
+            public FakeRelay()
+            {
+                web.Prefixes.Add(Url + "/"); web.Start();
+                var t = new Thread(() => { try { while (true) { var c = web.GetContext(); ThreadPool.QueueUserWorkItem(_ => { try { Serve(c); } catch (Exception) { } }); } } catch (Exception) { } });
+                t.IsBackground = true; t.Start();
+            }
+
+            void Serve(HttpListenerContext c)
+            {
+                if (c.Request.HttpMethod == "POST")
+                {
+                    string m = new StreamReader(c.Request.InputStream).ReadToEnd(); c.Response.Close();
+                    lock (lines) { Messages++; Tell("{\"id\":\"m" + ++next + "\",\"event\":\"message\",\"message\":\"" + m + "\"}\n"); }
+                    return;
+                }
+                c.Response.SendChunked = true;
+                lock (lines) { lines.Add(c.Response); Tell("{\"event\":\"keepalive\"}\n"); }
+            }
+
+            void Tell(string s)
+            {
+                byte[] b = Encoding.UTF8.GetBytes(s);
+                foreach (var r in lines.ToArray()) { try { r.OutputStream.Write(b, 0, b.Length); r.OutputStream.Flush(); } catch (Exception) { lines.Remove(r); } }
+            }
+
+            public int Lines { get { lock (lines) { Tell("{\"event\":\"keepalive\"}\n"); Thread.Sleep(100); Tell("{\"event\":\"keepalive\"}\n"); return lines.Count; } } }
+            public void Stop() { web.Stop(); }
+        }
+
         class Box
         {
             public Net Net;
-            public List<string> Heard = new List<string>();
+            public List<string> Heard = new List<string>(), Said = new List<string>();
+            public bool Loud = true;
             public Box(string name, string relay, bool local, bool noDirect)
             {
                 Net = new Net { Name = name, RelayBase = relay, NoDirect = noDirect };
                 if (local) Net.Bind = IPAddress.Loopback;
                 Net.Played += (who, me) => { if (!me) lock (Heard) Heard.Add(who); };
-                Net.Info += s => Console.WriteLine("  [" + name + "] " + s);
+                Net.Info += s => { lock (Heard) Said.Add(s); if (Loud) Console.WriteLine("  [" + name + "] " + s); };
                 Net.Start();
             }
             public int Count { get { lock (Heard) return Heard.Count; } }
@@ -140,6 +179,22 @@ namespace TabSound
                 }
                 PostMessageW(w, 0x11, IntPtr.Zero, IntPtr.Zero); PostMessageW(w, 0x16, (IntPtr)1, IntPtr.Zero); // Windows shuts down
                 Ok("doesn't hold up a shutdown", a.WaitForExit(6000)); if (!a.HasExited) a.Kill();
+            }
+            // the "hide" box is remembered
+            foreach (bool on in new[] { true, false })
+            {
+                File.WriteAllText(ini, "name=Ann\r\nhide=" + (on ? "off" : "on"));
+                for (int round = 0; round < 2; round++)
+                {
+                    var d = System.Diagnostics.Process.Start(exe, "--local"); IntPtr dw = IntPtr.Zero;
+                    Wait(() => { dw = FindWindowW(null, "TabSound"); return dw != IntPtr.Zero && IsWindowVisible(dw); }, 8000);
+                    IntPtr box = FindWindowExW(dw, IntPtr.Zero, null, "Hide my internet address from friends (a bit slower)");
+                    // a click flips what it was: the second time that is only right if the first was remembered
+                    bool expect = round == 0 ? on : !on;
+                    SendMessageW(box, 0xF5, IntPtr.Zero, IntPtr.Zero);
+                    Ok("hide " + on + ", start " + (round + 1), box != IntPtr.Zero && Wait(() => File.ReadAllText(ini).Contains("hide=" + (expect ? "on" : "off")), 2000));
+                    PostMessageW(dw, 0x112, (IntPtr)0xF060, IntPtr.Zero); if (!d.WaitForExit(6000)) d.Kill();
+                }
             }
             // Task Manager's way of closing ends it, ticked or not
             File.WriteAllText(ini, "tray=on");
@@ -283,6 +338,42 @@ namespace TabSound
             Ok("late joiners see them", Wait(() => count(g1, "Eve") == 3 && count(g1, "Fay") == 1 && count(h1, "Eve") == 3 && count(h1, "Fay") == 1, 6000));
             Ok("and start at 0", count(e1, "Gus") == 0 && count(e1, "Hal") == 0);
             f1.Net.Join(new Room(room2.Code)); Ok("kept after joining again", Wait(() => count(e1, "Fay") == 1 && count(h1, "Fay") == 1, 6000));
+            // hiding the address in the middle of it: nobody disappears, no extra lines, few messages
+            var relay = new FakeRelay(); var room3 = new Room(Room.NewCode());
+            var me = new Box("Me", FakeRelay.Url, true, false); var pal = new Box("Pal", FakeRelay.Url, true, false); var third = new Box("Tia", FakeRelay.Url, true, false);
+            foreach (var q in new[] { me, pal, third }) { q.Net.StunServers = new string[0]; q.Loud = false; }
+            pal.Net.Join(new Room(room3.Code)); third.Net.Join(new Room(room3.Code)); me.Net.Join(room3);
+            Ok("three through a relay of our own", Wait(() => me.Sees(2, true) && pal.Sees(2, true) && third.Sees(2, true), 15000));
+            me.Net.Play(); Thread.Sleep(450); pal.Net.Play(); Thread.Sleep(600);
+            foreach (var q in new[] { me, pal, third }) q.Said.Clear();
+            bool always = true; int lines0 = relay.Lines;
+            Func<Box, string, bool, bool> sees = (who, name, direct) => who.Net.Friends().Any(q => q.Name == name && q.Direct == direct);
+            for (int i = 0; i < 6; i++)
+            {
+                bool hide = i % 2 == 0; int m0 = relay.Messages, meC = me.Count, palC = pal.Count, tiaC = third.Count;
+                me.Net.SetHidden(hide);
+                pal.Net.Play(); // at the very moment of the switch
+                var until = DateTime.UtcNow.AddSeconds(4); bool done = false;
+                while (DateTime.UtcNow < until && !done)
+                {
+                    always &= me.Net.Friends().Count == 2 && pal.Net.Friends().Count == 2 && third.Net.Friends().Count == 2;
+                    done = sees(me, "Pal", !hide) && sees(me, "Tia", !hide) && sees(pal, "Me", !hide) && sees(third, "Me", !hide) && sees(pal, "Tia", true);
+                    Thread.Sleep(10);
+                }
+                Ok("switch " + i + (hide ? " hidden" : " visible"), done);
+                Thread.Sleep(500); Ok("heard during the switch " + i, me.Count == meC + 1 && third.Count == tiaC + 1);
+                me.Net.Play(); Thread.Sleep(700); Ok("and after it " + i, pal.Count == palC + 1 && third.Count == tiaC + 2);
+                Ok("messages for it " + i + ": " + (relay.Messages - m0), relay.Messages - m0 <= (hide ? 3 : 5));
+            }
+            Ok("nobody ever disappeared", always);
+            Ok("counts kept", count(pal, "Me") == 7 && count(me, "Pal") == 7);
+            Ok("no extra lines: " + relay.Lines, relay.Lines == lines0 && lines0 == 3);
+            Ok("no error messages: " + string.Join(" / ", me.Said), me.Said.Count == 0 && pal.Said.Count == 0);
+            for (int i = 0; i < 5; i++) { me.Net.Join(room3); Thread.Sleep(300); }
+            Ok("joining again leaves none behind", Wait(() => me.Net.Friends().Count == 2 && relay.Lines == 3, 10000));
+            Ok("hidden and left", true); me.Net.SetHidden(true); me.Net.Leave(500); me.Net.SetHidden(false); Ok("switch outside a room", me.Net.Room == null && me.Net.Friends().Count == 0);
+            foreach (var q in new[] { me, pal, third }) q.Net.Dispose(); relay.Stop();
+
             // from an older version, without counts
             Func<string, string> box2 = t => Convert.ToBase64String(room2.Seal(Encoding.UTF8.GetBytes(t)));
             e1.Net.FromRelay(room2.Topic, box2("HERE|00000000000000aa|Old|-|-|" + Net.NowS())); e1.Net.FromRelay(room2.Topic, box2("PLAY|00000000000000aa|Old|7|" + Net.NowS()));

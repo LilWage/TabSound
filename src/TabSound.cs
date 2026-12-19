@@ -232,6 +232,9 @@ namespace TabSound
         public event Action<string, bool> Played;      // who, and whether it was this PC
         public event Action<string> Info;
 
+        int session; // goes up with every join and leave, so whatever belongs to an earlier one ends
+        bool Now(int mine) { return running && Interlocked.CompareExchange(ref session, 0, 0) == mine; }
+
         volatile Room room;
         public Room Room { get { return room; } }
         public IPEndPoint Public { get; private set; }
@@ -312,14 +315,15 @@ namespace TabSound
             id0 = Room.Hex(RandomBytes(8)); // a late goodbye from before can't remove us now
             lock (gate) myIds.Add(id0);
             room = r;
+            int mine = Interlocked.Increment(ref session);
             subReady.Reset();
             if (RelayBase == "memory") { MemoryRelay.Subscribe(this); subReady.Set(); }
             else
             {
-                var t = new Thread(SubscribeLoop);
+                var t = new Thread(() => SubscribeLoop(r, mine));
                 t.IsBackground = true;
                 t.Name = "relay";
-                t.Start(r);
+                t.Start();
             }
             ThreadPool.QueueUserWorkItem(_ =>
             {
@@ -327,10 +331,27 @@ namespace TabSound
                 {
                     if (!DiscoverPublic(2500)) Say("Couldn't find this PC's internet address: friends elsewhere may only hear you through the relay.");
                 }
-                if (!subReady.WaitOne(8000) && room == r) Say("The relay isn't answering. Friends on this network can still connect.");
-                if (room == r) Announce("HERE");
+                if (!subReady.WaitOne(8000) && Now(mine)) Say("The relay isn't answering. Friends on this network can still connect.");
+                if (Now(mine)) Announce("HERE");
             });
             Fire(Changed);
+        }
+
+        /// "Hide my address", also while in a room: we stay in it, only the way we are connected changes.
+        public void SetHidden(bool hide)
+        {
+            if (NoDirect == hide) return;
+            NoDirect = hide;
+            if (room == null) return;
+            int mine = Interlocked.CompareExchange(ref session, 0, 0);
+            lock (gate) foreach (var p in peers.Values) { p.Direct = null; p.Rtt = -1; p.TryingSince = DateTime.UtcNow; }
+            Fire(Changed);
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                if (!hide && RelayBase != "memory" && (Public == null || (DateTime.UtcNow - lastStun).TotalMinutes > 10)) DiscoverPublic(2500);
+                // hidden: one message, without our address. Visible again: ask for theirs, too.
+                if (Now(mine) && NoDirect == hide) Announce(hide ? "ALSO" : "HERE");
+            });
         }
 
         /// Leaves the room. `waitMs` > 0 waits that long for the goodbye to be sent.
@@ -339,6 +360,7 @@ namespace TabSound
             var r = room;
             if (r == null) return;
             room = null;
+            Interlocked.Increment(ref session);
             Publish("BYE|" + Id + "|" + NowS(), r, waitMs);
             if (RelayBase == "memory") MemoryRelay.Unsubscribe(this);
             var q = subReq;
@@ -455,7 +477,7 @@ namespace TabSound
                 return;
             }
             var r = room;
-            if (r == null || NoDirect || d.Length < 4 || d.Length > MaxMessage || d[0] != 'T' || d[1] != 'S' || d[2] != '1') return;
+            if (r == null || d.Length < 4 || d.Length > MaxMessage || d[0] != 'T' || d[1] != 'S' || d[2] != '1') return;
             byte[] box = new byte[d.Length - 3];
             Buffer.BlockCopy(d, 3, box, 0, box.Length);
             byte[] plain = r.Open(box);
@@ -482,6 +504,8 @@ namespace TabSound
             long now = NowS();
             var r = room;
             if (r == null) return;
+            // hidden: a friend who doesn't know yet may still play directly for a moment, but gets no answer
+            if (from != null && NoDirect && kind != "PLAY") return;
             if (kind == "HERE" || kind == "ALSO")
             {
                 if (p.Length < 6 || !Fresh(p[5], now)) return;
@@ -490,8 +514,12 @@ namespace TabSound
                 lock (gate)
                 {
                     peer.Name = Clean(p[2]);
-                    peer.Pub = Allowed(ParseEp(p[3]));
-                    peer.Lan = Allowed(ParseEp(p[4]));
+                    var pub = Allowed(ParseEp(p[3]));
+                    var lan = Allowed(ParseEp(p[4]));
+                    if (pub == null && lan == null) { peer.Direct = null; peer.Rtt = -1; } // hides its address
+                    else if (!Equals(pub, peer.Pub) || !Equals(lan, peer.Lan)) peer.TryingSince = DateTime.UtcNow;
+                    peer.Pub = pub;
+                    peer.Lan = lan;
                     if (p.Length > 6) Count(peer, p[6]); // (older versions don't send it)
                     peer.LastRelay = DateTime.UtcNow;
                 }
@@ -630,12 +658,11 @@ namespace TabSound
             if (waitMs > 0) done.WaitOne(waitMs);
         }
 
-        void SubscribeLoop(object state)
+        void SubscribeLoop(Room r, int mine)
         {
-            var r = (Room)state;
             string since = null;
             int fails = 0;
-            while (running && room == r)
+            while (Now(mine))
             {
                 try
                 {
@@ -652,7 +679,7 @@ namespace TabSound
                         subReady.Set();
                         if (since == null) since = NowS().ToString();
                         string line;
-                        while (running && room == r && (line = rd.ReadLine()) != null)
+                        while (Now(mine) && (line = rd.ReadLine()) != null && Now(mine))
                         {
                             Dictionary<string, object> m;
                             try { m = Json.Deserialize<Dictionary<string, object>>(line); }
@@ -666,7 +693,7 @@ namespace TabSound
                 }
                 catch (Exception ex)
                 {
-                    if (!running || room != r) return;
+                    if (!Now(mine)) return;
                     fails++;
                     if (fails == 1 || fails % 10 == 0) Say("Relay: " + ex.Message);
                     Thread.Sleep(Math.Min(30000, 2000 * fails));
@@ -1230,9 +1257,10 @@ namespace TabSound
             chkHide = new CheckBox { Text = "Hide my internet address from friends (a bit slower)", Location = new Point(20, 594), AutoSize = true, Checked = cfg.Hide, ForeColor = Fg };
             chkHide.CheckedChanged += (s, e) =>
             {
-                cfg.Hide = net.NoDirect = chkHide.Checked;
+                cfg.Hide = chkHide.Checked;
                 cfg.Save();
-                if (net.Room != null) JoinRoom(net.Room); // tells everyone anew
+                net.SetHidden(cfg.Hide);
+                if (net.Room != null) Status(cfg.Hide ? "Hidden. Your presses go through the relay now." : "Connecting to your friends directly again.", false);
             };
             Controls.Add(chkHide);
 

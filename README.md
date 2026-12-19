@@ -52,7 +52,8 @@ and `Net.Play` makes the message that is sent.
 - The only thing a friend's PC can make yours do is play the sound file you picked, at your volume, about
   twice a second at most. No files, chat or commands are ever received.
 - PCs connect to each other directly (UDP). Friends in your room can therefore see your internet address.
-  **Hide my internet address** sends everything through a relay instead.
+  **Hide my internet address** sends everything through a relay instead. You can switch it at any time without
+  leaving the room. Friends you were already connected to directly may still know your address.
 - The relay is [ntfy.sh](https://ntfy.sh), a free public service. It introduces friends to each other, and
   carries the sound to anyone whose router blocks direct connections, about half a second to a second later.
   It sees your internet address and that something was sent, but not what. It limits how much can be sent
