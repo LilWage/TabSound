@@ -116,7 +116,7 @@ namespace PartySoundboard
             {
                 Net = new Net { Name = name, RelayBase = relay, NoDirect = noDirect };
                 if (local) Net.Bind = IPAddress.Loopback;
-                Net.Played += (who, me, s, extra) => { if (!me) lock (Heard) { Heard.Add(who); Last = s; LastExtra = extra; } };
+                Net.Played += (who, me, s, extra, face) => { if (!me) lock (Heard) { Heard.Add(who); Last = s; LastExtra = extra; } };
                 Net.Info += s => { lock (Heard) Said.Add(s); if (Loud) Console.WriteLine("  [" + name + "] " + s); };
                 Net.Start();
             }

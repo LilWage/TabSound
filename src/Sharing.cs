@@ -1,6 +1,7 @@
 // Getting sounds from friends. Everyone tells the room which sounds they have on their keys. If someone accepts
 // one, its owner puts the file on the relay, encrypted with the room's key, and whoever accepted it fetches it.
 // Nothing is fetched that wasn't accepted, and nothing is kept that isn't exactly the sound that was announced.
+// People's pictures go the same way; whether friends' pictures are wanted is asked once for all of them.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -14,7 +15,7 @@ namespace PartySoundboard
     /// The sounds one friend has.
     public class Offer
     {
-        public string Id, Name;
+        public string Id, Name, Picture = "";
         public SoundRef[] Sounds;
     }
 
@@ -37,6 +38,9 @@ namespace PartySoundboard
         readonly Dictionary<string, DateTime> served = new Dictionary<string, DateTime>();
         readonly HashSet<string> uploading = new HashSet<string>();
         SoundRef[] mine = new SoundRef[0];
+        string picture = ""; // the hash of our own picture
+        readonly Queue<DateTime> pictureAsks = new Queue<DateTime>();
+        public int PicturesAnHour = 20; // each request can cost a relay message, and friends could change theirs all the time
         DateTime mineChanged = DateTime.MinValue;
         public int RetryMs = 25000, ForgetAge = 60; // seconds before a file is sent anew because someone couldn't get it
 
@@ -57,13 +61,28 @@ namespace PartySoundboard
             }
         }
 
+        /// The hash of our own picture, for friends to fetch; "" for none.
+        public void SetPicture(string hash)
+        {
+            lock (gate)
+            {
+                if (picture == (hash ?? "")) return;
+                picture = hash ?? "";
+                mineChanged = DateTime.UtcNow;
+            }
+        }
+
+        static bool IsPicture(SoundRef s) { return s.Ext == Picture.Ext; }
+        static bool Has(Peer p, SoundRef s) { return IsPicture(s) ? p.Picture == s.Hash : p.Sounds.Any(x => x.Hash == s.Hash); }
+
         public List<Offer> Shared()
         {
             lock (gate)
-                return peers.Values.Where(p => p.Sounds.Length > 0).Select(p => new Offer { Id = p.Id, Name = p.Name, Sounds = p.Sounds }).OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ThenBy(x => x.Id).ToList();
+                return peers.Values.Where(p => p.Sounds.Length > 0).Select(p => new Offer { Id = p.Id, Name = p.Name, Sounds = p.Sounds, Picture = p.Picture }).OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ThenBy(x => x.Id).ToList();
         }
 
-        public int Waiting { get { lock (gate) return wishes.Count; } }
+        /// How many sounds are on their way.
+        public int Waiting { get { lock (gate) return wishes.Values.Count(w => !IsPicture(w.Sound)); } }
         public bool IsWaiting(string hash) { lock (gate) return wishes.ContainsKey(hash); }
 
         /// "Accept".
@@ -103,15 +122,23 @@ namespace PartySoundboard
                         fetch.Add(new KeyValuePair<Wish, string>(w, l.Url));
                         continue;
                     }
-                    if (w.Tries >= 5) // longer than a slow upload may take
+                    bool pic = IsPicture(w.Sound);
+                    if (pic && !peers.Values.Any(p => Has(p, w.Sound))) { wishes.Remove(w.Sound.Hash); continue; } // gone, or has another one now
+                    if (w.Tries >= (pic ? 3 : 5)) // longer than a slow upload may take
                     {
                         wishes.Remove(w.Sound.Hash);
                         failed.Add(w.Sound);
                         continue;
                     }
-                    if (!peers.ContainsKey(w.Owner) || !peers[w.Owner].Sounds.Any(x => x.Hash == w.Sound.Hash))
+                    if (pic)
                     {
-                        var other = peers.Values.FirstOrDefault(p => p.Sounds.Any(x => x.Hash == w.Sound.Hash));
+                        while (pictureAsks.Count > 0 && (t - pictureAsks.Peek()).TotalHours >= 1) pictureAsks.Dequeue();
+                        if (pictureAsks.Count >= PicturesAnHour) continue; // later
+                        pictureAsks.Enqueue(t);
+                    }
+                    if (!peers.ContainsKey(w.Owner) || !Has(peers[w.Owner], w.Sound))
+                    {
+                        var other = peers.Values.FirstOrDefault(p => Has(p, w.Sound));
                         if (other != null) w.Owner = other.Id;
                     }
                     w.Tries++;
@@ -150,7 +177,7 @@ namespace PartySoundboard
                 string h = hash, again = null;
                 lock (gate)
                 {
-                    if (!SoundRef.IsHash(h) || !mine.Any(x => x.Hash == h)) continue;
+                    if (!SoundRef.IsHash(h) || (h != picture && !mine.Any(x => x.Hash == h))) continue;
                     DateTime last;
                     if (served.TryGetValue(h, out last) && (DateTime.UtcNow - last).TotalMilliseconds < RetryMs / 5) continue; // the same request, or several at once
                     served[h] = DateTime.UtcNow;
@@ -166,13 +193,15 @@ namespace PartySoundboard
 
         void Upload(string hash, Room r)
         {
+            string what = "A sound";
             try
             {
+                lock (gate) if (hash == picture) what = "Your picture";
                 byte[] data = ReadMine == null ? null : ReadMine(hash);
                 if (data == null || SoundFormat.Hash(data) != hash)
                 {
                     string title;
-                    lock (gate) title = mine.Where(x => x.Hash == hash).Select(x => x.Title).FirstOrDefault() ?? "A sound";
+                    lock (gate) title = mine.Where(x => x.Hash == hash).Select(x => x.Title).FirstOrDefault() ?? what;
                     Say(title + " was changed or deleted. Choose it again.");
                     return;
                 }
@@ -215,9 +244,9 @@ namespace PartySoundboard
                 if (a != null) a.Close();
                 if (code == 429) Pause(false);
                 else if (code == 413) Say("The relay takes no more files for now. Try again later.");
-                else Say("A sound couldn't be sent: " + ex.Message);
+                else Say(what + " couldn't be sent: " + ex.Message);
             }
-            catch (Exception ex) { Say("A sound couldn't be sent: " + ex.Message); }
+            catch (Exception ex) { Say(what + " couldn't be sent: " + ex.Message); }
             finally { lock (gate) uploading.Remove(hash); }
         }
 
@@ -253,11 +282,11 @@ namespace PartySoundboard
                 byte[] data = null;
                 try
                 {
-                    byte[] box = RelayBase == "memory" ? MemoryRelay.Download(url) : Download(url);
+                    byte[] box = RelayBase == "memory" ? MemoryRelay.Download(url) : Download(url, IsPicture(w.Sound) ? Picture.Size + 1024 : SoundFormat.MaxSize + 1024);
                     data = r.Open(box);
                 }
                 catch { }
-                bool good = data != null && data.Length == w.Sound.Size && SoundFormat.Hash(data) == w.Sound.Hash && SoundFormat.Of(data) == w.Sound.Ext;
+                bool good = data != null && data.Length == w.Sound.Size && SoundFormat.Hash(data) == w.Sound.Hash && (IsPicture(w.Sound) ? data.Length == Picture.Size : SoundFormat.Of(data) == w.Sound.Ext);
                 lock (gate)
                 {
                     Wish now;
@@ -278,9 +307,8 @@ namespace PartySoundboard
             });
         }
 
-        static byte[] Download(string url)
+        static byte[] Download(string url, int max)
         {
-            const int max = SoundFormat.MaxSize + 1024;
             var q = (HttpWebRequest)WebRequest.Create(url);
             q.AllowAutoRedirect = false;
             q.UserAgent = Agent;

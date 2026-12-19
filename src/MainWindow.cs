@@ -18,6 +18,7 @@ namespace PartySoundboard
     public class Settings
     {
         public string Name = "", Sound = "", LastCode = "", Colours = "Blurple";
+        public string Pictures = "ask"; // friends': ask, on or off
         public int Volume = 70;
         public bool TabOn = true, Hide, Tray, TrayTold;
         public string[] Keys = new string[SoundsWindow.Rows];              // "1.49:airhorn (12ab34cd).mp3"
@@ -90,6 +91,7 @@ namespace PartySoundboard
                     else if (k == "tray") { s.Tray = v != "off"; s.TrayTold = v == "told"; }
                     else if (k == "tab") s.TabOn = v != "off";
                     else if (k == "colours") s.Colours = v;
+                    else if (k == "pictures") s.Pictures = v == "on" || v == "off" ? v : "ask";
                     else if (k == "refused") s.Refused.AddRange(v.Split(',').Where(SoundRef.IsHash).Take(300));
                     else if (k.StartsWith("key") && int.TryParse(k.Substring(3), out n) && n >= 1 && n <= s.Keys.Length) s.Keys[n - 1] = v;
                 }
@@ -124,6 +126,7 @@ namespace PartySoundboard
             add("tray", !Tray ? "off" : TrayTold ? "told" : "on");
             add("tab", TabOn ? "on" : "off");
             add("colours", Colours);
+            add("pictures", Pictures);
             for (int i = 0; i < Keys.Length; i++) if (!string.IsNullOrEmpty(Keys[i])) add("key" + (i + 1), Keys[i]);
             if (Refused.Count > 0) add("refused", string.Join(",", Refused));
             bool done = false;
@@ -264,7 +267,7 @@ namespace PartySoundboard
     public class FriendList : Control
     {
         public const int Row = 36, HeadRow = 24;
-        string[][] rows = new string[0][]; // dot and name, connection, presses; or one text
+        string[][] rows = new string[0][]; // dot and name, connection, presses, the hash of the picture; or one text
         int top;
         readonly Font small = Look.Body(9f), mono = Look.Mono(9.75f, false), letter = Look.Bold(8.5f);
 
@@ -274,6 +277,8 @@ namespace PartySoundboard
         }
 
         public string[][] Rows { get { return rows; } }
+        /// The picture with this hash; null for the first letter.
+        public Func<string, Portrait> Pictures = hash => null;
         public int TopRow { get { return top; } }
         int Visible1 { get { return Math.Max(1, (Look.Units(Height) - HeadRow) / Row); } }
         int MaxTop { get { return Math.Max(0, rows.Length - Visible1); } }
@@ -340,7 +345,7 @@ namespace PartySoundboard
                 string name = t[0].Substring(1), kind, delay;
                 bool me = t[1] == "you", direct = t[0][0] == '●';
                 Split(t[1], out kind, out delay);
-                Look.Face(g, name, me, new RectangleF(4, y + (Row - 22) / 2f, 22, 22), letter);
+                Look.Face(g, name, me, new RectangleF(4, y + (Row - 22) / 2f, 22, 22), letter, t.Length > 3 ? Pictures(t[3]) : null);
                 int nw = Math.Min(Look.Width(g, name, Font), c1 - 40 - (me ? 40 : 0));
                 Look.Draw(g, name, Font, new Rectangle(34, y, nw + 1, Row), Look.Fg, f);
                 if (me) Look.Draw(g, "(you)", small, new Rectangle(34 + nw + 6, y, 40, Row), Look.Dim, f);
@@ -410,6 +415,8 @@ namespace PartySoundboard
         readonly Settings cfg;
         readonly Trigger trigger = new Trigger();
         readonly Library library;
+        readonly Album album;
+        readonly HashSet<string> noPicture = new HashSet<string>(); // those that couldn't be had, until the next room
         readonly Binding[] keys = Enumerable.Range(0, SoundsWindow.Rows).Select(_ => new Binding()).ToArray();
         readonly string screenshot;
         readonly bool local;
@@ -421,7 +428,9 @@ namespace PartySoundboard
         Label lblTitle, lblStatus, lblCode, lblVol, lblOffer, lblOfferNote, lblTab, lblTabNote, lblColours, lblRelay, lblUpdate, lblUpdateNote;
         FriendList lstFriends;
         Slider trkVol;
-        CheckBox chkTab, chkHide, chkTray;
+        CheckBox chkTab, chkHide, chkTray, chkPictures;
+        FaceButton btnFace;
+        Cropper cropper; // only while a photo is being cut
         RailSwitch swLive;
         Rail rail;
         Panel[] pages;
@@ -483,6 +492,7 @@ namespace PartySoundboard
             Icon = Look.AppIcon(SystemInformation.IconSize);
 
             library = new Library(Path.Combine(Settings.Folder(), "sounds"));
+            album = new Album(Settings.Folder());
             try
             {
                 // the whole folder was moved somewhere else
@@ -529,11 +539,13 @@ namespace PartySoundboard
 
             net.Name = Net.Clean(cfg.Name);
             net.Changed += () => Ui(() => { RefreshFriends(); RefreshOffers(); });
-            net.Played += (who, me, s, extra) => Ui(() => OnPlayed(who, me, s, extra));
+            net.Played += (who, me, s, extra, face) => Ui(() => OnPlayed(who, me, s, extra, face));
             net.Info += s => Ui(() => Status(s, true));
             net.Arrived += (s, data) => Ui(() => OnArrived(s, data));
+            net.SetPicture(album.MyHash);
             net.ReadMine = hash =>
             {
+                if (hash == album.MyHash) return album.MyBytes;
                 var m = main;
                 var f = m != null && m.Ref.Hash == hash ? m : library.Find(hash);
                 return f == null ? null : library.Bytes(f.Path);
@@ -579,6 +591,7 @@ namespace PartySoundboard
             swLive.CheckedChanged += (s, e) => KeysOn(swLive.Checked);
             rail.Controls.Add(swLive);
             rail.Me = Net.Clean(cfg.Name);
+            rail.Face = album.Mine;
             Controls.Add(rail);
 
             // the page's name, and next to it what just happened
@@ -677,7 +690,7 @@ namespace PartySoundboard
             pnlIn.Controls.Add(stats);
 
             var people = new Card(16, 132, 565, 214, "People") { Aside = "Presses since opening the app" };
-            lstFriends = new FriendList { Location = new Point(8, 34), Size = new Size(549, FriendList.HeadRow + 4 * FriendList.Row + 4), ForeColor = Look.Fg, Font = Look.Body(9.75f), AccessibleName = "People in the room" };
+            lstFriends = new FriendList { Location = new Point(8, 34), Size = new Size(549, FriendList.HeadRow + 4 * FriendList.Row + 4), ForeColor = Look.Fg, Font = Look.Body(9.75f), AccessibleName = "People in the room", Pictures = FaceOf };
             people.Controls.Add(lstFriends);
             pnlIn.Controls.Add(people);
 
@@ -717,7 +730,7 @@ namespace PartySoundboard
             pnlIn.Controls.Add(vol);
 
             var recent = new Card(16, 356, 565, 176, "Recent plays");
-            feed = new Feed(8, 36, 549, 4 * Feed.Row);
+            feed = new Feed(8, 36, 549, 4 * Feed.Row) { Pictures = (hash, me) => me ? album.Mine : FaceOf(hash) };
             recent.Controls.Add(feed);
             pnlIn.Controls.Add(recent);
 
@@ -727,7 +740,7 @@ namespace PartySoundboard
                 var g = e.Graphics;
                 Color dot = offer != null ? Look.Warn : net.Waiting > 0 ? Look.Acc : Look.Faint;
                 using (var b = new SolidBrush(dot)) g.FillEllipse(b, 13, 15, 8, 8);
-                if (offer != null) Look.Face(g, offer.Name, false, new RectangleF(12, 42, 30, 30), Look.Bold(10f));
+                if (offer != null) Look.Face(g, offer.Name, false, new RectangleF(12, 42, 30, 30), Look.Bold(10f), FaceOf(offer.Picture));
             };
             lblOffer = Look.Line(50, 40, 207, 20, 9.75f, Look.Fg);
             cardOffer.Controls.Add(lblOffer);
@@ -770,8 +783,16 @@ namespace PartySoundboard
             general.Rule(56);
             general.Rule(112);
             general.Rule(168);
-            general.Controls.Add(Look.Text("Your name", T, 9, 9.75f, Look.Head, false));
-            general.Controls.Add(Look.Text("What friends see in the room", T, 29, 9f, Look.Dim, false));
+            btnFace = new FaceButton(9, 5, 46);
+            btnFace.Set(Net.Clean(cfg.Name), album.Mine);
+            btnFace.Click += (s, e) =>
+            {
+                if (album.Mine == null) ChoosePicture();
+                else new ContextMenu(new[] { new MenuItem("Choose another picture…", (a, b) => ChoosePicture()), new MenuItem("Remove your picture", (a, b) => SetPicture(null)) }).Show(btnFace, new Point(0, btnFace.Height));
+            };
+            general.Controls.Add(btnFace);
+            general.Controls.Add(Look.Text("Your name and picture", 64, 9, 9.75f, Look.Head, false));
+            general.Controls.Add(Look.Text("What friends see in the room", 64, 29, 9f, Look.Dim, false));
             var name = new Field(LW - 12 - 210, 11, 210, 34);
             txtName2 = name.Box;
             txtName2.AccessibleName = "Your name";
@@ -807,8 +828,9 @@ namespace PartySoundboard
             p.Controls.Add(general);
 
             p.Controls.Add(Section("Privacy", L, 324));
-            var privacy = new Card(L, 346, LW, 120, "") { AccessibleName = "Privacy" };
+            var privacy = new Card(L, 346, LW, 176, "") { AccessibleName = "Privacy" };
             privacy.Rule(56);
+            privacy.Rule(112);
             chkHide = new Toggle("Hide my internet address from friends (a bit slower)", "Off: friends connect to your PC directly and can see its internet address.", 0, 0, LW, cfg.Hide);
             chkHide.CheckedChanged += (s, e) =>
             {
@@ -818,9 +840,12 @@ namespace PartySoundboard
                 if (net.Room != null) Status(cfg.Hide ? "Hidden. Your presses go through the relay now." : "Connecting to your friends directly again.", false);
             };
             privacy.Controls.Add(chkHide);
-            privacy.Controls.Add(Look.Text("Relay", T, 65, 9.75f, Look.Head, false));
-            privacy.Controls.Add(Look.Para("When friends can't connect directly, presses go through ntfy.sh, which takes 250 messages a day from each connection.", T, 85, 420, 32, 9f, Look.Dim));
-            lblRelay = Look.Line(LW - T - 140, 63, 140, 22, 9.75f, Look.GoodText);
+            chkPictures = new Toggle("Show friends' pictures", "They come from friends in your room, new ones too. Off: you see first letters.", 0, 56, LW, cfg.Pictures == "on");
+            chkPictures.CheckedChanged += (s, e) => ShowPictures(chkPictures.Checked);
+            privacy.Controls.Add(chkPictures);
+            privacy.Controls.Add(Look.Text("Relay", T, 121, 9.75f, Look.Head, false));
+            privacy.Controls.Add(Look.Para("When friends can't connect directly, presses go through ntfy.sh, which takes 250 messages a day from each connection.", T, 141, 420, 32, 9f, Look.Dim));
+            lblRelay = Look.Line(LW - T - 140, 119, 140, 22, 9.75f, Look.GoodText);
             lblRelay.TextAlign = ContentAlignment.MiddleRight;
             privacy.Controls.Add(lblRelay);
             p.Controls.Add(privacy);
@@ -864,11 +889,17 @@ namespace PartySoundboard
         public void ShowPage(int i)
         {
             if (i != 1) sounds.Stop();
+            var open = cropper;
+            cropper = null;
             page = i;
             for (int k = 0; k < pages.Length; k++) pages[k].Visible = k == i;
             rail.Chosen = i;
             if (i == 1) sounds.CanAskAgain = cfg.Refused.Count > 0;
             Header();
+            if (open == null) return;
+            if (i == 2) btnFace.Focus();
+            Controls.Remove(open);
+            Ui(open.Dispose); // not now: perhaps one of its buttons was just clicked
         }
 
         /// The page's name, and the line next to it as long as there is room before the page's own buttons.
@@ -885,6 +916,7 @@ namespace PartySoundboard
         string Tagline()
         {
             if (page == 1) return "Tab and up to ten more keys. Changes are saved right away.";
+            if (cropper != null) return "Choose what friends see, then click Use it.";
             if (page == 2) return "Changes are saved right away, on this PC only.";
             return net.Room == null ? "Make a room or join a friend's. Then press Tab." : "Press a key and everyone here hears it, even mid-game.";
         }
@@ -935,7 +967,71 @@ namespace PartySoundboard
             cfg.Name = from.Text;
             net.Name = Net.Clean(from.Text);
             rail.Me = Net.Clean(from.Text);
+            if (btnFace != null) btnFace.Set(Net.Clean(from.Text), album.Mine);
             RefreshFriends();
+        }
+
+        // ---- pictures
+
+        void ChoosePicture()
+        {
+            using (var d = new OpenFileDialog { Title = "Choose a picture", Filter = "Pictures|*.jpg;*.jpeg;*.png;*.bmp;*.gif|All files|*.*" })
+                if (d.ShowDialog(this) == DialogResult.OK) CutPicture(d.FileName);
+        }
+
+        /// Opens a photo, to choose the part of it that friends see.
+        public void CutPicture(string file)
+        {
+            string why;
+            var photo = Picture.Open(file, out why);
+            if (photo == null) { Status(why, true); return; }
+            ShowPage(2);
+            cropper = new Cropper(photo, Net.Clean(cfg.Name), pages[2].Bounds);
+            cropper.Used += b => { ShowPage(2); SetPicture(b); };
+            cropper.Cancelled += () => ShowPage(2);
+            Controls.Add(cropper);
+            pages[2].Visible = false;
+            cropper.View.Focus();
+            status = "";
+            ShowStatus();
+        }
+
+        /// Your own picture from now on; null for none.
+        public void SetPicture(byte[] b)
+        {
+            bool saved = album.SetMine(b);
+            net.SetPicture(album.MyHash);
+            rail.Face = album.Mine;
+            btnFace.Set(Net.Clean(cfg.Name), album.Mine);
+            RefreshFriends();
+            feed.Invalidate();
+            Status(!saved ? "Your picture couldn't be saved. Is the disk full?" : b == null ? "Removed. Friends see your first letter." : "That's your picture now.", !saved);
+        }
+
+        /// The picture with this hash, if it is here and may be shown.
+        Portrait FaceOf(string hash)
+        {
+            if (string.IsNullOrEmpty(hash)) return null;
+            return hash == album.MyHash ? album.Mine : cfg.Pictures == "on" ? album.Find(hash) : null;
+        }
+
+        /// A friend's picture for the list; asks them for it if it isn't here yet.
+        string Seen(FriendInfo f)
+        {
+            if (FaceOf(f.Picture) != null) return f.Picture;
+            if (f.Picture != "" && cfg.Pictures == "on" && !noPicture.Contains(f.Picture)) net.Want(Picture.Ref(f.Picture), f.Id);
+            return "";
+        }
+
+        void ShowPictures(bool on)
+        {
+            cfg.Pictures = on ? "on" : "off";
+            cfg.Save();
+            if (chkPictures.Checked != on) chkPictures.Checked = on;
+            noPicture.Clear();
+            RefreshFriends();
+            RefreshOffers();
+            feed.Invalidate();
         }
 
         /// Back from the tray (or from behind other windows).
@@ -1084,9 +1180,9 @@ namespace PartySoundboard
             else
             {
                 var back = net.RelayBack;
-                rows.Add(new[] { "●" + Net.Clean(net.Name), "you", net.Presses.ToString() });
+                rows.Add(new[] { "●" + Net.Clean(net.Name), "you", net.Presses.ToString(), album.MyHash });
                 foreach (var f in list)
-                    rows.Add(new[] { (f.Direct ? "●" : "○") + f.Name, f.Direct ? "direct" + (f.Rtt >= 0 ? ", " + f.Rtt + " ms" : "") : back != null ? "relay back " + back.Value.ToString("HH:mm") : "through the relay", f.Presses.ToString() });
+                    rows.Add(new[] { (f.Direct ? "●" : "○") + f.Name, f.Direct ? "direct" + (f.Rtt >= 0 ? ", " + f.Rtt + " ms" : "") : back != null ? "relay back " + back.Value.ToString("HH:mm") : "through the relay", f.Presses.ToString(), Seen(f) });
                 if (list.Count == 0) rows.Add(new[] { back != null ? "Friends show up when the relay is back, at " + back.Value.ToString("HH:mm") + "." : "Waiting for friends to join… Send them the code above." });
             }
             lstFriends.ShowRows(rows.ToArray());
@@ -1177,10 +1273,10 @@ namespace PartySoundboard
             if (k != null) { lastKey = c.Name; net.Play(k.Sound.Ref, true); }
         }
 
-        void OnPlayed(string who, bool me, SoundRef s, bool extra)
+        void OnPlayed(string who, bool me, SoundRef s, bool extra, string face)
         {
             // what was played, for the list on the Room page: the key only for one's own presses and for Tab
-            if (net.Room != null) feed.Add(me ? Net.Clean(net.Name) : who, me, s == null ? "scoreboard" : s.Title, me ? lastKey : extra ? "" : "Tab");
+            if (net.Room != null) feed.Add(me ? Net.Clean(net.Name) : who, me, s == null ? "scoreboard" : s.Title, me ? lastKey : extra ? "" : "Tab", face);
             string path = cfg.Sound, what = "it";
             if (s != null)
             {
@@ -1237,13 +1333,16 @@ namespace PartySoundboard
         Offer Open(Offer o)
         {
             var left = o.Sounds.Where(x => x.Hash != Sound.DefaultHash && library.Find(x.Hash) == null && (main == null || main.Ref.Hash != x.Hash) && !cfg.Refused.Contains(x.Hash) && !net.IsWaiting(x.Hash)).ToArray();
-            return left.Length == 0 ? null : new Offer { Id = o.Id, Name = o.Name, Sounds = left };
+            return left.Length == 0 ? null : new Offer { Id = o.Id, Name = o.Name, Picture = o.Picture, Sounds = left };
         }
 
         void RefreshOffers()
         {
             if (lblOffer == null || library == null) return;
             var all = net.Room == null ? new List<Offer>() : net.Shared().Select(Open).Where(o => o != null).ToList();
+            // no sounds to ask about: then once, whether friends' pictures may show. That offer has no sounds.
+            if (all.Count == 0 && net.Room != null && cfg.Pictures == "ask")
+                all = net.Friends().Where(f => f.Picture != "").Select(f => new Offer { Id = f.Id, Name = f.Name, Sounds = new SoundRef[0] }).ToList();
             // the question stays the same until it is answered or its friend is gone
             var same = offer == null ? null : all.FirstOrDefault(o => o.Id == offer.Id);
             if (same == null || !same.Sounds.Select(x => x.Hash).SequenceEqual(offer.Sounds.Select(x => x.Hash)))
@@ -1252,13 +1351,14 @@ namespace PartySoundboard
                 offerSince = DateTime.UtcNow;
             }
             int waiting = net.Waiting;
-            string what = offer == null ? "" : offer.Sounds.Length == 1 ? offer.Sounds[0].Title : offer.Sounds.Length + " sounds";
+            bool face = offer != null && offer.Sounds.Length == 0;
+            string what = offer == null ? "" : face ? "a picture" : offer.Sounds.Length == 1 ? offer.Sounds[0].Title : offer.Sounds.Length + " sounds";
             string size = offer == null ? "" : SoundFormat.SizeText(offer.Sounds.Sum(x => (long)x.Size));
-            offerText = offer != null ? offer.Name + ": " + what + " (" + size + ")"
+            offerText = face ? offer.Name + " has a picture. Show friends' pictures?" : offer != null ? offer.Name + ": " + what + " (" + size + ")"
                 : waiting > 0 ? "Getting " + (waiting == 1 ? "a sound" : waiting + " sounds") + "…" : "Sounds from friends show up here.";
             // the card: who shares what, with Accept and No; a bar while sounds arrive; or that nothing waits
-            string text = offer != null ? offer.Name + " shares " + what : waiting > 0 ? offerText : "Nothing waiting. A friend's new sound shows up here first.";
-            string note = offer != null ? size + " · fetched only if you accept" : waiting > 0 ? "From friends in this room" : "";
+            string text = offer != null ? offer.Name + (face ? " has " : " shares ") + what : waiting > 0 ? offerText : "Nothing waiting. A friend's new sound shows up here first.";
+            string note = face ? "Show friends' pictures?" : offer != null ? size + " · fetched only if you accept" : waiting > 0 ? "From friends in this room" : "";
             var bounds = offer != null ? new Rectangle(50, 40, 207, 20) : waiting > 0 ? new Rectangle(12, 40, 245, 20) : new Rectangle(12, 40, 245, 40);
             var c = offer != null || waiting > 0 ? Look.Fg : Look.Dim;
             bool changed = lblOffer.Text != text || Look.At(lblOffer) != bounds;
@@ -1278,7 +1378,7 @@ namespace PartySoundboard
 
             // in the tray nobody sees that
             string key = offer == null ? "" : offer.Id + offer.Sounds.Length;
-            if (tray.Visible && key != "" && key != balloonFor) tray.ShowBalloonTip(5000, offer.Name + " shares " + what, "Click here to accept or refuse.", ToolTipIcon.None);
+            if (tray.Visible && key != "" && key != balloonFor) tray.ShowBalloonTip(5000, text, "Click here to accept or refuse.", ToolTipIcon.None);
             balloonFor = key;
         }
 
@@ -1288,6 +1388,12 @@ namespace PartySoundboard
             if (offer == null || (DateTime.UtcNow - offerSince).TotalMilliseconds < 500) return;
             var o = offer;
             offer = null;
+            if (o.Sounds.Length == 0)
+            {
+                ShowPictures(yes);
+                Status(yes ? "Friends' pictures show up in a moment." : "You see first letters. You can change that in Settings.", false);
+                return;
+            }
             if (yes) foreach (var s in o.Sounds) net.Want(s, o.Id);
             else
             {
@@ -1302,6 +1408,14 @@ namespace PartySoundboard
 
         void OnArrived(SoundRef s, byte[] data)
         {
+            if (s.Ext == Picture.Ext)
+            {
+                if (data == null) noPicture.Add(s.Hash);
+                else if (cfg.Pictures == "on") album.Add(s.Hash, data);
+                RefreshFriends();
+                feed.Invalidate(); // what was played earlier shows it too
+                return;
+            }
             SoundFile f = null;
             try { f = data == null ? null : library.AddReceived(data, s); }
             catch { Status(s.Title + " couldn't be saved. Is the disk full?", true); RefreshOffers(); return; }
