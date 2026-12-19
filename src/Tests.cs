@@ -47,6 +47,61 @@ namespace TabSound
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         static extern bool PostMessageW(IntPtr h, int msg, IntPtr w, IntPtr l);
 
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string title);
+
+        /// "Tests.exe update TabSound.exe new.zip result.txt": a real update from a web server on this PC. Both
+        /// programs are built with /define:UPDATETEST, the one in new.zip as v9.9.
+        static int UpdateTests(string exe, string zip, string report)
+        {
+            byte[] body = File.ReadAllBytes(zip);
+            string sha; using (var h = System.Security.Cryptography.SHA256.Create()) sha = Room.Hex(h.ComputeHash(body));
+            string claim = new string('0', 64);
+            var web = new HttpListener(); web.Prefixes.Add("http://localhost:47811/"); web.Start();
+            ThreadPool.QueueUserWorkItem(_ => { try { while (true) { var c = web.GetContext(); byte[] b = c.Request.Url.AbsolutePath == "/latest" ? Encoding.UTF8.GetBytes("{\"tag_name\":\"v9.9\",\"assets\":[{\"name\":\"TabSound.zip\",\"browser_download_url\":\"http://localhost:47811/download/v9.9/TabSound.zip\",\"digest\":\"sha256:" + claim + "\",\"size\":" + body.Length + "}]}") : body; c.Response.OutputStream.Write(b, 0, b.Length); c.Response.Close(); } } catch (Exception) { } });
+            const string code = "K7Q2-M9XD-4PTW";
+            string ini = Path.Combine(Environment.GetEnvironmentVariable("TABSOUND_DATA"), "TabSound.ini"), dir = Path.GetDirectoryName(exe), mine = Path.Combine(dir, "my own sound.wav");
+            Sound.WriteDefault(mine);
+            File.WriteAllText(ini, "name=Zoë\r\nsound=" + mine + "\r\nvolume=13\r\nhide=on\r\ntray=on\r\ntab=off\r\nroom=" + Convert.ToBase64String(System.Security.Cryptography.ProtectedData.Protect(Encoding.UTF8.GetBytes(code), null, System.Security.Cryptography.DataProtectionScope.CurrentUser)));
+            Func<string> settings = () => { var q = Settings.Load(); return q.Name + "|" + q.Sound + "|" + q.Volume + "|" + q.Hide + "|" + q.Tray + "|" + q.TabOn + "|" + q.LastCode; };
+            string before = settings(); byte[] old = File.ReadAllBytes(exe);
+            var a = System.Diagnostics.Process.Start(exe, "--local"); IntPtr w = IntPtr.Zero;
+            Ok("opens", Wait(() => { w = FindWindowW(null, "TabSound"); return w != IntPtr.Zero && IsWindowVisible(w); }, 8000));
+            Func<string, IntPtr> button = t => FindWindowExW(w, IntPtr.Zero, null, t);
+            PostMessageW(button("Check for updates"), 0xF5, IntPtr.Zero, IntPtr.Zero); // a click; the checksum is wrong
+            Ok("offers it", Wait(() => button("Update to v9.9") != IntPtr.Zero, 8000)); Thread.Sleep(1000);
+            Ok("a damaged download isn't installed", !a.HasExited && old.SequenceEqual(File.ReadAllBytes(exe)) && Directory.GetFiles(dir, "*.new").Length == 0);
+            claim = sha;
+            PostMessageW(button("Update to v9.9"), 0xF5, IntPtr.Zero, IntPtr.Zero);
+            Ok("one click: the old version ends", a.WaitForExit(15000)); if (!a.HasExited) a.Kill();
+            Ok("the new one opens", Wait(() => { w = FindWindowW(null, "TabSound"); return w != IntPtr.Zero && IsWindowVisible(w); }, 15000));
+            uint id; GetWindowThreadProcessId(w, out id); var n = System.Diagnostics.Process.GetProcessById((int)id);
+            Ok("it is the new program", !old.SequenceEqual(File.ReadAllBytes(exe)) && string.Equals(n.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase));
+            Ok("still in the room", Wait(() => Label(w, code), 4000));
+            PostMessageW(button("Check for updates"), 0xF5, IntPtr.Zero, IntPtr.Zero); Thread.Sleep(1500);
+            Ok("and up to date", button("You have the latest version, v9.9.") == IntPtr.Zero ? Label(w, "You have the latest version, v9.9.") : true);
+            Ok("every setting kept: " + settings(), settings() == before);
+            Ok("own sound kept, nothing left over", File.Exists(mine) && Directory.GetFiles(dir).Select(Path.GetFileName).OrderBy(q => q).SequenceEqual(new[] { "my own sound.wav", "TabSound.exe" }));
+            n.Kill(); web.Stop();
+            log.AppendLine(good + " ok, " + bad + " failed");
+            File.WriteAllText(report, log.ToString());
+            return bad;
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern uint GetWindowThreadProcessId(IntPtr h, out uint process);
+        delegate bool EachWindow(IntPtr h, IntPtr l);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern bool EnumChildWindows(IntPtr parent, EachWindow f, IntPtr l);
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+        static bool Label(IntPtr w, string text)
+        {
+            bool found = false;
+            EnumChildWindows(w, (h, l) => { var s = new StringBuilder(200); GetWindowTextW(h, s, 200); if (s.ToString() == text) found = true; return true; }, IntPtr.Zero);
+            return found;
+        }
+
         /// "Tests.exe picture file.png": the window with some friends in it, for the README.
         static void Picture(string file)
         {
@@ -101,6 +156,7 @@ namespace TabSound
         {
             ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
             if (args.Length == 3 && args[0] == "window") return WindowTests(args[1], args[2]);
+            if (args.Length == 4 && args[0] == "update") return UpdateTests(args[1], args[2], args[3]);
             if (args.Length == 2 && args[0] == "picture") { Picture(args[1]); return 0; }
             // room codes and sealing
             Ok("code tidy", Room.Normalize(" k7q2 m9xd-4ptw ") == "K7Q2-M9XD-4PTW");
@@ -151,6 +207,38 @@ namespace TabSound
             Ok("raw down", RawKeys.Parse(raw, out vk, out up) && vk == 9 && !up);
             raw[RawKeys.Header + 2] = 1; Ok("raw up", RawKeys.Parse(raw, out vk, out up) && up);
             raw[0] = 0; Ok("raw mouse", !RawKeys.Parse(raw, out vk, out up));
+
+            // updates
+            Ok("has a version: " + Updater.Current, Updater.Number(Updater.Current) != null);
+            Ok("numbers", Updater.Number("v1.2").Equals(Updater.Number("1.2.0")) && Updater.Number("v1.10") > Updater.Number("v1.9") && Updater.Number("v2") > Updater.Number("v1.99.9"));
+            foreach (var t in new[] { null, "", "v", "v1.", "v1.2-beta", "latest", "1.2.3.4.5", "v-1", "v1.9999999" }) Ok("not a version: " + t, Updater.Number(t) == null);
+            string hash = new string('a', 64), from = "https://github.com/LilWage/TabSound/releases/download/v1.3/TabSound.zip";
+            Func<string, string, string, string, string> answer = (tag, name, url, dig) => "{\"tag_name\":\"" + tag + "\",\"assets\":[{\"name\":\"" + name + "\",\"browser_download_url\":\"" + url + "\",\"digest\":\"" + dig + "\",\"size\":5}]}";
+            var rel = Updater.Parse(answer("v999.3", "TabSound.zip", from, "sha256:" + hash));
+            Ok("release", rel != null && rel.Ready && rel.Sha256 == hash && rel.Size == 5 && Updater.IsNewer(rel));
+            Ok("older isn't newer", !Updater.IsNewer(Updater.Parse(answer("v0.1", "TabSound.zip", from, "sha256:" + hash))) && !Updater.IsNewer(Updater.Parse(answer(Updater.Current, "TabSound.zip", from, "sha256:" + hash))));
+            Ok("no checksum, no update", !Updater.Parse(answer("v999", "TabSound.zip", from, "")).Ready);
+            foreach (var url in new[] { "http://github.com/LilWage/TabSound/releases/download/v1/TabSound.zip", "https://example.com/TabSound.zip", "https://github.com/LilWage/TabSound-x/releases/download/v1/TabSound.zip", "https://github.com.example.com/LilWage/TabSound/releases/download/v1/TabSound.zip" })
+                Ok("not from there: " + url, !Updater.Parse(answer("v999", "TabSound.zip", url, "sha256:" + hash)).Ready);
+            Ok("still being built", !Updater.Parse("{\"tag_name\":\"v999\",\"assets\":[]}").Ready);
+            foreach (var t in new[] { "", "{}", "[]", "null", "<html>", "{\"tag_name\":5}", "{\"tag_name\":\"v1.3\",\"assets\":5}" }) Ok("rubbish answer " + t, Updater.Parse(t) == null);
+            byte[] program = new byte[5000]; program[0] = (byte)'M'; program[1] = (byte)'Z';
+            Func<string, byte[], byte[]> zipped = (name, body) => { var ms = new MemoryStream(); using (var z = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, true)) using (var o = z.CreateEntry(name).Open()) o.Write(body, 0, body.Length); return ms.ToArray(); };
+            Func<byte[], string> sum = v => { using (var h = System.Security.Cryptography.SHA256.Create()) return Room.Hex(h.ComputeHash(v)); };
+            Func<Action, bool> refuses = act => { try { act(); return false; } catch (InvalidDataException) { return true; } };
+            var good1 = zipped("TabSound/TabSound.exe", program);
+            Ok("unpacks", program.SequenceEqual(Updater.Unpack(good1, good1.Length, sum(good1))));
+            Ok("damaged", refuses(() => Updater.Unpack(good1, good1.Length, hash)) && refuses(() => Updater.Unpack(good1, good1.Length + 1, sum(good1))));
+            foreach (var name in new[] { "TabSound.exe", "TabSound/other.exe", "x/TabSound/TabSound.exe" }) { var w = zipped(name, program); Ok("wrong file " + name, refuses(() => Updater.Unpack(w, w.Length, sum(w)))); }
+            var text = zipped("TabSound/TabSound.exe", new byte[5000]); Ok("not a program", refuses(() => Updater.Unpack(text, text.Length, sum(text))));
+            string dir = Path.Combine(Path.GetTempPath(), "tabsound update test"); if (Directory.Exists(dir)) Directory.Delete(dir, true); Directory.CreateDirectory(dir);
+            string exe = Path.Combine(dir, "TabSound.exe"); File.WriteAllText(exe, "old");
+            Updater.Install(program, exe); Ok("installed", File.ReadAllBytes(exe).Length == 5000 && Directory.GetFiles(dir).Length == 2);
+            Updater.Install(program, exe); Updater.CleanUp(exe); Ok("cleaned up", Directory.GetFiles(dir).Length == 1);
+            File.WriteAllText(exe, "old"); Directory.CreateDirectory(Path.Combine(dir, "TabSound.old.exe")); // in the way
+            bool threw = false; try { Updater.Install(program, exe); } catch (Exception) { threw = true; }
+            Ok("a failed update changes nothing", threw && File.ReadAllText(exe) == "old" && Directory.GetFiles(dir).Length == 1);
+            Directory.Delete(dir, true);
 
             // three friends and a stranger on this PC
             var a = new Box("Ann", "memory", true, false); var b = new Box("Ben", "memory", true, false); var c = new Box("Cy", "memory", true, false); var x = new Box("Stranger", "memory", true, false);
@@ -205,8 +293,8 @@ namespace TabSound
             foreach (var q in new[] { a, b, c, d, x }) q.Net.Dispose();
 
             // sound, silent
-            string wav = Path.Combine(Path.GetTempPath(), "tabsound test chime.wav"); Sound.WriteChime(wav);
-            Ok("chime file", new FileInfo(wav).Length > 40000);
+            string wav = Path.Combine(Path.GetTempPath(), "tabsound test.wav"); Sound.WriteDefault(wav);
+            Ok("comes with a sound", new FileInfo(wav).Length > 40000 && !Sound.IsOldChime(wav));
             if (!args.Contains("nosound"))
             {
             string err = Sound.Play(wav, 0); Ok("plays: " + err, err == null && Sound.Mode() == "playing");
@@ -252,6 +340,8 @@ namespace TabSound
 
             if (args.Contains("online"))
             {
+                var live = Updater.Check(); Console.WriteLine("  on GitHub: " + live.Tag);
+                Ok("a real download", live.Ready && Updater.Download(live).Length > 30000);
                 var p = new Box("One", "https://ntfy.sh", true, false); var s2 = new Box("Two", "https://ntfy.sh", true, false); var s3 = new Box("Three", "https://ntfy.sh", true, true);
                 bool found = false;
                 try

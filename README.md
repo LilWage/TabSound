@@ -25,9 +25,16 @@ A small Windows app: one file, no installer, no account.
   clock to open it again; right-click it to quit.
 - If it does nothing in a game that runs as administrator, start TabSound as administrator too.
 
+### Updates
+
+TabSound asks GitHub for a newer version when it starts, and every 12 hours. If there is one, the button in the
+corner turns into **Update to v...**. One click downloads it, checks it against GitHub's checksum, swaps
+`TabSound.exe` and starts it again. Your name, room, sound and other settings stay. Nothing is installed without
+that click. (Versions before v1.2 have no such button: download the new one once.)
+
 ### Your own sound
 
-TabSound comes with a short chime. To use something else, put `sound.mp3` or `sound.wav` next to
+TabSound comes with a short "scoreboard doesn't matter" clip. To use something else, put `sound.mp3` or `sound.wav` next to
 `TabSound.exe`, or pick a file with **Choose...**. Everyone plays their own copy, so everyone needs the same
 file. Only share sounds you are allowed to share.
 
@@ -54,6 +61,7 @@ and `Net.Play` makes the message that is sent.
   hide it.
 - Messages are encrypted (AES-256, with HMAC-SHA256) with keys made from the room code. Anyone who has the
   code can join, so treat it like a password. Nobody outside this project has reviewed the encryption.
+- To look for updates, it asks GitHub, which then sees your internet address. Nothing else is sent.
 - Your settings are in `TabSound.ini` next to the program. Don't share that file.
 
 ## Build it yourself
@@ -61,8 +69,12 @@ and `Net.Play` makes the message that is sent.
 Double-click [`src/build.bat`](src/build.bat). It uses the C# compiler that comes with Windows; nothing needs
 to be installed. The result is `src/TabSound.exe`.
 
-`src/test.bat` builds and runs the checks. They stay on your PC; `test.bat online` also tries the real relay.
+`src/test.bat` builds and runs the checks. They stay on your PC; `test.bat online` also tries the real relay and
+GitHub.
+
+On GitHub, the version comes from the release's tag (like `v1.2`); otherwise from `src/version.txt`.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE), except for `src/sound.wav`: that clip comes from someone else's video, belongs to its creator and is
+not covered by this license.

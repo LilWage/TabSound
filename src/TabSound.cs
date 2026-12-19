@@ -858,32 +858,24 @@ namespace TabSound
 
         public static void Close() { Mci("close tabsound"); openPath = null; }
 
-        /// A short two-note chime, so the app works before anyone picks a sound.
-        public static void WriteChime(string path)
+        // the chime that came with TabSound before v1.2
+        const string OldChime = "09ca4b0b488b4d2bc4de223df8c29da3835b5cbeb21113ffc6b835af06ec27d5";
+
+        public static bool IsOldChime(string path)
         {
-            const int rate = 44100;
-            int n = (int)(rate * 0.55);
-            var pcm = new short[n];
-            double[] f = { 1318.5, 1760.0 };
-            for (int i = 0; i < n; i++)
+            try
             {
-                double t = (double)i / rate, v = 0;
-                for (int k = 0; k < 2; k++)
-                {
-                    double s = t - k * 0.12;
-                    if (s < 0) continue;
-                    double env = Math.Min(1, s * 400) * Math.Exp(-s * 7);
-                    v += env * (Math.Sin(2 * Math.PI * f[k] * s) + 0.3 * Math.Sin(4 * Math.PI * f[k] * s));
-                }
-                pcm[i] = (short)(Math.Max(-1, Math.Min(1, v * 0.35)) * 32000);
+                if (new FileInfo(path).Length != 48554) return false;
+                using (var sha = SHA256.Create()) return Room.Hex(sha.ComputeHash(File.ReadAllBytes(path))) == OldChime;
             }
-            using (var w = new BinaryWriter(File.Create(path)))
-            {
-                w.Write(Encoding.ASCII.GetBytes("RIFF")); w.Write(36 + n * 2); w.Write(Encoding.ASCII.GetBytes("WAVEfmt "));
-                w.Write(16); w.Write((short)1); w.Write((short)1); w.Write(rate); w.Write(rate * 2); w.Write((short)2); w.Write((short)16);
-                w.Write(Encoding.ASCII.GetBytes("data")); w.Write(n * 2);
-                foreach (short s in pcm) w.Write(s);
-            }
+            catch { return false; }
+        }
+
+        /// The sound that comes with TabSound, so it works before anyone picks one.
+        public static void WriteDefault(string path)
+        {
+            using (var s = typeof(Sound).Assembly.GetManifestResourceStream("sound.wav"))
+            using (var f = File.Create(path)) s.CopyTo(f);
         }
     }
 
@@ -1068,7 +1060,11 @@ namespace TabSound
         CheckBox chkTab, chkHide, chkTray;
         NotifyIcon tray;
         MenuItem trayTab;
-        bool quitting;
+        bool quitting, updating;
+        Button btnUpdate;
+        Release latest;
+        DateTime lastCheck = DateTime.MinValue;
+        readonly bool local;
         readonly Font txtSmall = new Font("Segoe UI", 9f);
         Panel pnlOut, pnlIn;
         System.Windows.Forms.Timer uiTimer;
@@ -1080,6 +1076,7 @@ namespace TabSound
         public MainForm(string[] args)
         {
             cfg = Settings.Load();
+            local = args.Contains("--local");
             for (int i = 0; i + 1 < args.Length; i++) if (args[i] == "--screenshot") screenshot = args[i + 1];
             Text = "TabSound";
             ClientSize = new Size(420, 654);
@@ -1098,10 +1095,11 @@ namespace TabSound
                 if (found == null)
                 {
                     found = Path.Combine(Settings.Folder(), "sound.wav");
-                    try { Sound.WriteChime(found); } catch { found = ""; }
+                    try { Sound.WriteDefault(found); } catch { found = ""; }
                 }
                 cfg.Sound = found;
             }
+            else if (Sound.IsOldChime(cfg.Sound)) { try { Sound.WriteDefault(cfg.Sound); } catch { } }
             Build();
 
             net.Name = Net.Clean(cfg.Name);
@@ -1109,13 +1107,15 @@ namespace TabSound
             net.Played += (who, me) => Ui(() => OnPlayed(who, me));
             net.Info += s => Ui(() => Status(s, true));
             net.NoDirect = cfg.Hide;
-            if (screenshot != null || args.Contains("--local")) { net.Bind = IPAddress.Loopback; net.RelayBase = "memory"; } // stays on this PC
+            if (screenshot != null || local) { net.Bind = IPAddress.Loopback; net.RelayBase = "memory"; } // stays on this PC
             net.Start();
             string code = Room.Normalize(cfg.LastCode);
             if (code != null) JoinRoom(new Room(code)); else ShowRoom();
             uiTimer = new System.Windows.Forms.Timer { Interval = 1000 };
             uiTimer.Tick += (s, e) => { RefreshFriends(); if ((DateTime.Now - statusAt).TotalSeconds > 6) lblStatus.Text = ""; };
+            uiTimer.Tick += (s, e) => { if (!local && screenshot == null && (DateTime.UtcNow - lastCheck).TotalHours > 12) CheckUpdate(false); };
             uiTimer.Start();
+            if (args.Contains("--after")) Status("Updated to " + Updater.Current + ".", false);
         }
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -1145,6 +1145,11 @@ namespace TabSound
         void Build()
         {
             Controls.Add(Text1("TabSound", 18, 12, 18f, Fg, true));
+            btnUpdate = Btn("Check for updates", 270, 16, 130, false);
+            btnUpdate.Height = 28;
+            btnUpdate.Font = txtSmall;
+            btnUpdate.Click += (s, e) => CheckUpdate(true);
+            Controls.Add(btnUpdate);
             Controls.Add(Text1("Press Tab and your friends hear it too.", 20, 48, 9.5f, Dim, false));
 
             Controls.Add(Text1("Your name", 20, 82, 9f, Dim, false));
@@ -1263,6 +1268,61 @@ namespace TabSound
         }
 
         void Quit() { quitting = true; Close(); }
+
+        /// Asks GitHub for the latest version. Only a click goes on to install it.
+        void CheckUpdate(bool clicked)
+        {
+            if (updating) return;
+            updating = true;
+            lastCheck = DateTime.UtcNow;
+            if (clicked) btnUpdate.Text = "Checking…";
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                Release r = null;
+                try { r = Updater.Check(); } catch { }
+                Ui(() =>
+                {
+                    updating = false;
+                    if (r != null) latest = r;
+                    ShowUpdate();
+                    if (!clicked) return;
+                    if (r == null) Status("Couldn't ask GitHub for updates. Try again later.", true);
+                    else if (!Updater.IsNewer(r)) Status("You have the latest version, " + Updater.Current + ".", false);
+                    else if (!r.Ready) Status(r.Tag + " is still being prepared. Try again in a few minutes.", false);
+                    else Update(r);
+                });
+            });
+        }
+
+        void ShowUpdate()
+        {
+            bool newer = Updater.IsNewer(latest) && latest.Ready;
+            btnUpdate.Text = newer ? "Update to " + latest.Tag : "Check for updates";
+            btnUpdate.BackColor = newer ? Acc : Box;
+            btnUpdate.ForeColor = newer ? Color.FromArgb(5, 20, 17) : Fg;
+        }
+
+        void Update(Release r)
+        {
+            updating = true;
+            btnUpdate.Text = "Updating…";
+            cfg.Save();
+            string exe = Application.ExecutablePath;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                string error = null;
+                try { Updater.Install(Updater.Download(r), exe); }
+                catch (UnauthorizedAccessException) { error = "TabSound may not change its own folder. Download " + r.Tag + " from GitHub instead."; }
+                catch (Exception ex) { error = "Not updated: " + ex.Message; }
+                Ui(() =>
+                {
+                    updating = false;
+                    if (error != null) { ShowUpdate(); Status(error, true); return; }
+                    try { Updater.Restart(exe, local ? "--local" : ""); Quit(); }
+                    catch { Status("Updated. Close TabSound and open it again.", false); }
+                });
+            });
+        }
 
         /// Opening TabSound again while it runs brings this window up.
         public void ListenForSecondStart(EventWaitHandle again)
@@ -1457,6 +1517,12 @@ namespace TabSound
         static void Main(string[] args)
         {
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // TLS 1.2
+            // started by an update: the old version has to be gone first
+            int after = Array.IndexOf(args, "--after"), pid;
+            if (after >= 0 && after + 1 < args.Length && int.TryParse(args[after + 1], out pid))
+            {
+                try { using (var p = Process.GetProcessById(pid)) p.WaitForExit(15000); } catch { }
+            }
             bool first;
             string name = "TabSound.One." + (Environment.UserName + Environment.GetEnvironmentVariable("TABSOUND_DATA")).GetHashCode();
             using (new Mutex(true, name, out first))
@@ -1470,6 +1536,7 @@ namespace TabSound
                 }
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
+                if (first) Updater.CleanUp(Application.ExecutablePath);
                 var form = new MainForm(args);
                 if (first) form.ListenForSecondStart(new EventWaitHandle(false, EventResetMode.AutoReset, name + ".show"));
                 Application.Run(form);
