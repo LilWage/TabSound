@@ -330,13 +330,15 @@ namespace PartySoundboard
         static void FontChecks()
         {
             string letters = new string(Enumerable.Range(32, 0xD800 - 32).Select(i => (char)i).Where(Look.Has).ToArray());
-            foreach (var f in new[] { Look.Body(9.75f), Look.Bold(9.75f) })
+            Ok("Segoe UI unless another is chosen", Look.FontName == "Segoe UI");
+            foreach (string choice in Look.Fonts) foreach (bool bold in new[] { false, true })
             {
-                string name = f.Name; Ok("font: " + name, name == "Inter" || name == "Inter SemiBold");
+                Look.UseFont(choice); bool inter = choice == "Inter"; var f = bold ? Look.Bold(9.75f) : Look.Body(9.75f);
+                string name = f.Name; Ok("font: " + name, name == choice + (!bold ? "" : inter ? " SemiBold" : " Semibold"));
                 IntPtr dc = CreateCompatibleDC(IntPtr.Zero), h = f.ToHfont(), old = SelectObject(dc, h);
                 var face = new StringBuilder(64); GetTextFaceW(dc, 64, face); Ok("Windows draws with it: " + face, face.ToString() == name);
                 var glyphs = new ushort[letters.Length]; GetGlyphIndicesW(dc, letters, letters.Length, glyphs, 1);
-                string none = string.Join(" ", letters.Where((c, i) => glyphs[i] == 0xFFFF).Select(c => ((int)c).ToString("X4"))); Ok(name + " has all " + letters.Length + " letters it should; not: " + none, letters.Length > 1000 && none == "");
+                string none = string.Join(" ", letters.Where((c, i) => glyphs[i] == 0xFFFF).Select(c => ((int)c).ToString("X4"))); Ok(name + " has all " + letters.Length + " letters it should; not: " + none, !inter || (letters.Length > 1000 && none == ""));
                 SelectObject(dc, old); DeleteObject(h); DeleteDC(dc);
 
                 // drawn into a buffer and copied from there, as in the window; a label and a text box draw themselves. (On a
@@ -363,9 +365,41 @@ namespace PartySoundboard
                 Console.WriteLine("  " + name + " with ClearType: " + Count(Edges(rgb, pic => buffered(pic, TextRenderingHint.ClearTypeGridFit))) + "; on a picture with transparency: "
                     + Count(Edges(System.Drawing.Imaging.PixelFormat.Format32bppArgb, pic => { using (var g = Graphics.FromImage(pic)) { g.Clear(Color.Black); Look.Draw(g, say, f, all, Color.White, Look.OneLine); } })));
                 Ok("Zoë stays in " + name, Look.For("Zoë, Łukasz, Иван", f) == f);
-                var other = Look.For("حمزة", f); Ok("other letters: " + other.Name, other.Name.StartsWith("Segoe UI") && other.Size == f.Size && Look.For("日本", f) == other && Look.For("Zoë", other) == f);
-                using (var l = new Words { Font = f, Text = "Ann" }) { l.Text = "حمزة"; bool there = l.Font == other; l.Text = "Ben"; Ok("a label changes its font and back", there && l.Font == f); }
+                var other = Look.For("حمزة", f); Ok("other letters: " + other.Name, other.Name.StartsWith("Segoe UI") && other.Size == f.Size && Look.For("日本", f) == other && Look.For("Zoë", other).Name == name);
+                using (var l = new Words { Font = f, Text = "Ann" }) { l.Text = "حمزة"; bool there = l.Font == other; l.Text = "Ben"; Ok("a label changes its font and back", there && l.Font.Name == name && l.Font.Size == f.Size); }
             }
+            // choosing another one while the window is open
+            Look.UseFont("Segoe UI"); var kept = Look.Bold(9.75f); var code = Look.Mono(9f, true);
+            using (var p = new Panel()) using (var l = new Words { Font = Look.Body(9f), Text = "Ann" }) using (var box = new TextBox { Font = Look.Body(10.5f) })
+            {
+                p.Controls.Add(l); p.Controls.Add(box); Look.UseFont("Inter"); Look.Refont(p);
+                Ok("chosen: Inter", Look.FontName == "Inter" && l.Font.Name == "Inter" && l.Font.Size == 9f && box.Font.Name == "Inter" && box.Font.Size == 10.5f && Look.For("Ann", kept).Name == "Inter SemiBold" && Look.For("K7Q2", code) == code);
+                Look.UseFont("nonsense"); Look.Refont(p); Ok("and back", Look.FontName == "Segoe UI" && l.Font.Name == "Segoe UI" && box.Font.Name == "Segoe UI" && Look.For("Ann", kept) == kept);
+            }
+        }
+
+        /// The whole window in each font: every text fits where it is.
+        static void FittingChecks()
+        {
+            string data = Temp("fonts"), ini = Path.Combine(data, "PartySoundboard.ini"); Environment.SetEnvironmentVariable("PARTYSOUNDBOARD_DATA", data);
+            try
+            {
+                File.WriteAllText(ini, "name=Ann\r\nvolume=0\r\nfont=Inter");
+                var f = new MainForm(new[] { "--local" }); f.Show(); PumpFor(200); Ok("the font is remembered", Look.FontName == "Inter");
+                foreach (string name in new[] { "Inter", "Segoe UI" })
+                {
+                    All(f).OfType<FontChoice>().Single(c => c.Text == name).Checked = true; Ok("chosen in Settings: " + name, Look.FontName == name);
+                    foreach (bool room in new[] { false, true })
+                    {
+                        if (room) f.JoinRoom(new Room(Room.NewCode())); else f.LeaveRoom();
+                        for (int i = 0; i < 3; i++) { f.ShowPage(i); PumpFor(60); foreach (var t in TooLong(f)) Ok("text fits (" + name + ", page " + i + "): " + t, false); }
+                    }
+                    var other = All(f).OfType<Words>().Where(l => l.Text.All(Look.Has) && l.Font.Name != "Consolas" && !l.Font.Name.StartsWith(name)).Select(l => l.Text).ToArray(); Ok("every label is in " + name + "; not: " + string.Join(", ", other), other.Length == 0);
+                }
+                f.LeaveRoom(); f.Close(); PumpFor(50); Ok("and saved", f.IsDisposed && File.ReadAllLines(ini).Contains("font=Segoe UI"));
+            }
+            catch (Exception ex) { Ok("the window in both fonts: " + ex, false); }
+            finally { Environment.SetEnvironmentVariable("PARTYSOUNDBOARD_DATA", null); Look.UseFont("Segoe UI"); }
         }
 
         /// What a review of v2.0 found.
@@ -477,7 +511,7 @@ namespace PartySoundboard
                 if (!Shown(c) || c.Text == "" || (l != null && (l.AutoSize || l.AutoEllipsis)) || (b != null && b.AutoEllipsis) || (l == null && b == null) || c is RailButton) continue;
                 if (r != null && (r.Kind == RoundButton.Kinds.Play || r.Kind == RoundButton.Kinds.Clear || r.Kind == RoundButton.Kinds.Reset)) continue; // only a symbol
                 bool lines = l != null && l.Height >= 2 * l.Font.Height;
-                var size = TextRenderer.MeasureText(c.Text, c.Font, lines ? new Size(c.Width, 0) : Size.Empty, TextFormatFlags.NoPrefix | (lines ? TextFormatFlags.WordBreak : 0));
+                var size = TextRenderer.MeasureText(c.Text, Look.For(c.Text, c.Font), lines ? new Size(c.Width, 0) : Size.Empty, TextFormatFlags.NoPrefix | (lines ? TextFormatFlags.WordBreak : 0));
                 if (size.Width + (r != null && r.Icon != null ? 21 : 0) > c.Width - (b != null ? 16 : 0) || size.Height > c.Height + 2) yield return c.Text + " (" + size + " in " + c.Size + ")";
             }
         }

@@ -29,7 +29,8 @@ A small Windows app: one file, no installer, no account. (It used to be called T
   delay), how many times everyone has pressed a key since opening PartySoundboard, and what was played lately.
 - Turn on **Closing hides it in the tray** in Settings to keep it going without the window. Click its icon next to the
   clock to open it again; right-click it to quit.
-- Settings also has six colour pairs, from Blurple to Mono. The window is black, for OLED screens too.
+- Settings also has six colour pairs, from Blurple to Mono, and two fonts, Segoe UI and Inter. The window is black, for
+  OLED screens too.
 - If it does nothing in a game that runs as administrator, start PartySoundboard as administrator too.
 
 ### Your sounds
