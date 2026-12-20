@@ -34,6 +34,59 @@ namespace PartySoundboard
             return m.ToArray();
         }
 
+        /// Recording, as far as it goes without a microphone.
+        static void RecordChecks()
+        {
+            const int R = Recorder.Rate; var rnd = new Random(3);
+            Func<double, int, short[]> tone = (loud, ms) => Enumerable.Range(0, R / 1000 * ms).Select(i => (short)(loud * Math.Sin(2 * Math.PI * 441 * i / R))).ToArray();
+            Func<int, short[]> hush = ms => Enumerable.Range(0, R / 1000 * ms).Select(_ => (short)rnd.Next(-40, 41)).ToArray();
+            foreach (var q in new[] { new short[0], new short[7], new short[R], hush(2000) }) Ok("nothing to hear in " + q.Length, Recorder.Trim(q).Length == 0);
+            var cut = Recorder.Trim(hush(1500).Concat(tone(8000, 500)).Concat(hush(1200)).ToArray()); double took = cut.Length * 1000.0 / R;
+            Ok("the quiet at both ends goes: " + took + " ms", took >= 740 && took <= 770 && cut.Max() > 7900); Ok("without a click", cut[0] == 0 && cut[cut.Length - 1] == 0);
+            var whole = tone(8000, 1000); Ok("all sound: stays whole", Recorder.Trim(whole).Length == whole.Length);
+            var pause = tone(8000, 300).Concat(hush(900)).Concat(tone(1000, 300)).ToArray(); Ok("a pause and a quieter end stay", Recorder.Trim(pause).Length == pause.Length);
+            Ok("a quiet microphone works too", Recorder.Trim(tone(300, 500)).Length > 0);
+
+            // the grey words in the box for its name: the middle of the box, with and without them. In an open window: elsewhere
+            // Windows may leave out what is typed
+            Func<string, string, int[]> inside = (hint, typed) =>
+            {
+                using (var open = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, ClientSize = new Size(230, 32) }) using (var q = new Field(0, 0, 230, 32) { Hint = hint }) using (var pic = new Bitmap(230, 32, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+                {
+                    open.Controls.Add(q); open.Show(); q.Box.Text = typed; PumpFor(30); q.DrawToBitmap(pic, new Rectangle(0, 0, 230, 32)); return Enumerable.Range(0, 200 * 20).Select(i => pic.GetPixel(15 + i % 200, 6 + i / 200).ToArgb()).ToArray();
+                }
+            };
+            int black = Look.Bg.ToArgb(), grey = inside("Name it", "").Count(x => x != black); Ok("the hint shows while nothing is typed: " + grey, grey > 30 && inside("", "").All(x => x == black));
+            int[] with = inside("Name it", "horn"), without = inside("", "horn"); int lit = without.Count(x => x != black), other = with.Zip(without, (x, y) => x != y).Count(x => x);
+            Ok("and goes when something is: " + lit + " lit, " + other + " differ", lit > 30 && other == 0);
+            // how loud it is, at every scale: a tenth of the loudest is 20 dB less, so three fifths of the bar
+            foreach (float k in Scales) using (var p = new Panel { Size = new Size(230, 4) }) using (var m = new Meter(0, 0, 230) { BackColor = Look.Card })
+            {
+                p.Controls.Add(m); Look.Rescale(p, k);
+                using (var pic = new Bitmap(m.Width, m.Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+                {
+                    Func<double, int> full = v => { m.Level = 0; m.Level = v; m.DrawToBitmap(pic, new Rectangle(Point.Empty, pic.Size)); return Enumerable.Range(0, 100).Count(i => !Near(pic.GetPixel(i * (pic.Width - 1) / 99, pic.Height / 2), Look.Box)); };
+                    int none = full(0), some = full(.1), most = full(1); Ok("loudness at " + k + ": " + none + " " + some + " " + most, pic.Width == Look.Px(230) && none <= 4 && Math.Abs(some - 60) <= 4 && most == 100);
+                }
+            }
+            Look.Rescale(new Panel(), 1);
+
+            string dir = Temp("record"); var lib = new Library(Path.Combine(dir, "sounds")); Func<short[], Pcm> pcm = s => new Pcm { Rate = R, Channels = 1, Samples = s };
+            var a = lib.AddRecorded(pcm(whole), ""); var b = lib.AddRecorded(pcm(cut), "  "); var c = lib.AddRecorded(pcm(pause), "Air: horn?");
+            Ok("names: " + a.Ref.Title + ", " + b.Ref.Title + ", " + c.Ref.Title, a.Ref.Title == "recording 1" && b.Ref.Title == "recording 2" && c.Ref.Title == "Air horn");
+            Ok("a wav friends can have", a.Ref.Ext == "wav" && File.ReadAllBytes(a.Path).Length == 44 + whole.Length * 2 && SoundRef.Parse(a.Ref.Pack()) != null);
+            var far = lib.AddRecorded(pcm(tone(8000, 8000)), "long"); Ok("a long one: " + far.Ref.Ext + " " + far.Ref.Size, far.Ref.Size <= SoundFormat.MaxSize && (far.Ref.Ext == "mp3" || !Converter.HasWindowsDecoders));
+            Directory.Delete(dir, true);
+
+            using (var rec = new Recorder())
+            {
+                Ok("nothing before the start", !rec.On && rec.Stop().Length == 0); rec.Take();
+                string why = rec.Start(); if (why != null) Console.WriteLine("  " + why);
+                if (why == null) { Thread.Sleep(400); rec.Take(); Ok("records", rec.On && rec.Seconds > .1 && rec.Stop().Length > R / 10 && !rec.On); }
+                else Ok("says why it can't record", why.Length > 20 && !rec.On && rec.Stop().Length == 0);
+            }
+        }
+
         static void KeyChecks()
         {
             foreach (var c in new[] { new Combo(1, 0x31), new Combo(2, 0x70), new Combo(4, 0x47), new Combo(7, 0x65), new Combo(0, 0x74), new Combo(0, 0x61), new Combo(2, 0x46) })
@@ -193,9 +246,167 @@ namespace PartySoundboard
 
             // long names, all keys full: older versions (up to 2048 letters) still understand who is there
             int longest = 0; Action<int> see = n => longest = Math.Max(longest, n); relay.OnMessage = see;
-            ben.Net.Name = new string('\u4E16', 24); ben.Net.SetMine(Enumerable.Range(0, 12).Select(i => new SoundRef { Hash = i.ToString("x20"), Ext = "wav", Size = 1945000, Title = new string('\u4E16', 24) }));
+            ben.Net.Name = new string('\u4E16', 24); ben.Net.SetPicture(new string('a', 20)); ben.Net.SetMine(Enumerable.Range(0, 12).Select(i => new SoundRef { Hash = i.ToString("x20"), Ext = "wav", Size = 1945000, Title = new string('\u4E16', 24) }));
             ann.Net.Join(new Room(room.Code)); Ok("longest message: " + longest, Wait(() => ann.Net.Shared().Any(o => o.Sounds.Length == 12), 15000) && longest > 1000 && longest <= 2048);
             foreach (var q in new[] { ann, ben, cy }) q.Net.Dispose(); relay.Stop();
+        }
+
+        // ---- pictures of people
+
+        static byte[] Noise(int seed) { var b = new byte[Picture.Size]; new Random(seed).NextBytes(b); return b; }
+
+        /// 200 by 100: red at the left, blue at the right. With a note how the phone was held, if turn isn't 0.
+        static string Photo(string path, System.Drawing.Imaging.ImageFormat kind, int turn)
+        {
+            using (var pic = new Bitmap(200, 100))
+            using (var g = Graphics.FromImage(pic))
+            {
+                g.Clear(Color.Red); g.FillRectangle(Brushes.Blue, 100, 0, 100, 100);
+                if (turn > 0)
+                {
+                    var note = (System.Drawing.Imaging.PropertyItem)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(System.Drawing.Imaging.PropertyItem));
+                    note.Id = 0x112; note.Type = 3; note.Len = 2; note.Value = new byte[] { (byte)turn, 0 }; pic.SetPropertyItem(note);
+                }
+                pic.Save(path, kind);
+            }
+            return path;
+        }
+
+        static string Hue(Bitmap pic, int x, int y) { Color c = pic.GetPixel(x, y); return c.R > 150 && c.B < 100 ? "red" : c.B > 150 && c.R < 100 ? "blue" : c.ToString(); }
+
+        static void PictureChecks()
+        {
+            byte[] b = Noise(5);
+            using (var pic = Picture.ToBitmap(b)) { Color c = pic.GetPixel(0, 0); Ok("a picture stays the same", pic.Width == 96 && pic.Height == 96 && Picture.ToBytes(pic).SequenceEqual(b) && c.B == b[0] && c.G == b[1] && c.R == b[2]); }
+            foreach (int n in new[] { 0, Picture.Size - 1, Picture.Size + 1 }) { bool no = false; try { Picture.ToBitmap(new byte[n]); } catch (ArgumentException) { no = true; } Ok("not a picture: " + n + " bytes", no); }
+
+            // one's own photo
+            string dir = Temp("pictures"), why; Func<string, string> at = x => Path.Combine(dir, x);
+            using (var pic = Picture.Open(Photo(at("a.png"), System.Drawing.Imaging.ImageFormat.Png, 0), out why)) Ok("a png: " + why, pic != null && pic.Width == 200 && pic.Height == 100 && Hue(pic, 10, 50) == "red" && Hue(pic, 190, 50) == "blue");
+            foreach (var t in new[] { Tuple.Create(1, "red", "blue", false), Tuple.Create(3, "blue", "red", false), Tuple.Create(6, "red", "blue", true), Tuple.Create(8, "blue", "red", true) })
+                using (var pic = Picture.Open(Photo(at("turned.jpg"), System.Drawing.Imaging.ImageFormat.Jpeg, t.Item1), out why))
+                    Ok("a photo, held " + t.Item1 + ": " + why, pic != null && pic.Width == (t.Item4 ? 100 : 200) && Hue(pic, t.Item4 ? 50 : 10, t.Item4 ? 10 : 50) == t.Item2 && Hue(pic, t.Item4 ? 50 : 190, t.Item4 ? 190 : 50) == t.Item3);
+            using (var big = new Bitmap(3000, 2000)) big.Save(at("big.jpg"), System.Drawing.Imaging.ImageFormat.Jpeg); using (var pic = Picture.Open(at("big.jpg"), out why)) Ok("made smaller", pic != null && pic.Width == 960 && pic.Height == 640);
+            using (var huge = new Bitmap(8000, 5001, System.Drawing.Imaging.PixelFormat.Format1bppIndexed)) huge.Save(at("huge.png"), System.Drawing.Imaging.ImageFormat.Png); Ok("too large: " + new FileInfo(at("huge.png")).Length, Picture.Open(at("huge.png"), out why) == null && why.StartsWith("That picture is too large"));
+            File.WriteAllBytes(at("x.jpg"), Noise(6)); Ok("no picture", Picture.Open(at("x.jpg"), out why) == null && why == "That isn't a picture that can be read."); Ok("no file", Picture.Open(at("gone.jpg"), out why) == null && why == "That file can't be opened."); File.Delete(at("a.png")); Ok("the file is free again", !File.Exists(at("a.png")));
+
+            // the part that is cut out
+            using (var photo = Picture.Open(Photo(at("b.png"), System.Drawing.Imaging.ImageFormat.Png, 0), out why)) using (var v = new CropView(photo, 0, 0, 300))
+            {
+                Func<string> cut = () => { using (var pic = Picture.ToBitmap(v.Cut())) return Hue(pic, 5, 48) + " " + Hue(pic, 90, 48); };
+                Ok("cut: the middle first " + v.Part, v.Part == new RectangleF(50, 0, 100, 100) && cut() == "red blue"); v.MoveBy(30, 0); Ok("cut: the photo follows the mouse " + v.Part, Math.Abs(v.Part.X - 40) < .01);
+                v.MoveBy(1e6, 1e6); Ok("cut: no further than its left edge " + v.Part, v.Part.X == 0 && v.Part.Y == 0 && cut() == "red red"); v.MoveBy(-1e6, -1e6); Ok("cut: nor its right one " + v.Part, v.Part.X == 100 && v.Part.Y == 0 && cut() == "blue blue");
+                v.Zoom = 99; Ok("cut: four times as close " + v.Part, v.Zoom == 4 && v.Part.Width == 25); v.MoveBy(-1e6, -1e6); v.Zoom = 0; Ok("cut: never outside the photo " + v.Part, v.Zoom == 1 && v.Part == new RectangleF(100, 0, 100, 100));
+            }
+
+            // what is outside the circle isn't sent: here everything there is red
+            using (var photo = new Bitmap(100, 100)) using (var g = Graphics.FromImage(photo))
+            {
+                g.Clear(Color.Red); g.FillEllipse(Brushes.Blue, -2, -2, 104, 104); Func<Bitmap, string> corners = x => string.Join(" ", new[] { Hue(x, 0, 0), Hue(x, 95, 0), Hue(x, 0, 95), Hue(x, 95, 95), Hue(x, 48, 48) });
+                using (var all = Picture.Draw(photo, new RectangleF(0, 0, 100, 100), 96, 96)) Ok("the photo's corners: " + corners(all), corners(all) == "red red red red blue");
+                using (var v = new CropView(photo, 0, 0, 300)) using (var sent = Picture.ToBitmap(v.Cut())) Ok("cut: nothing from outside the circle: " + corners(sent), corners(sent) == "blue blue blue blue blue" && !Enumerable.Range(0, 96 * 96).Any(i => sent.GetPixel(i % 96, i / 96).R > 100));
+            }
+
+            // keeping them
+            string home = Temp("album"), h = SoundFormat.Hash(b); var album = new Album(home); Ok("album: empty", album.Mine == null && album.MyHash == "" && album.Find(h) == null && album.Find("") == null && album.Find("..\\x") == null);
+            Ok("album: my own", album.SetMine(b) && album.Mine != null && album.MyHash == h && new Album(home).MyHash == h && new Album(home).MyBytes.SequenceEqual(b)); Ok("album: removed", album.SetMine(null) && album.Mine == null && album.MyHash == "" && new Album(home).Mine == null);
+            album.Add(h, b); Ok("album: a friend's", album.Find(h) != null && new Album(home).Find(h) != null); string file = Path.Combine(Path.Combine(home, "pictures"), h + ".bin");
+            File.WriteAllBytes(file, Noise(7)); Ok("album: not another one in its place", new Album(home).Find(h) == null); File.WriteAllBytes(file, new byte[9]); Ok("album: not half of one", new Album(home).Find(h) == null); album.Add(new string('a', 20), new byte[9]); Ok("album: nothing else", album.Find(new string('a', 20)) == null);
+            for (int i = 100; i < 170; i++) album.Add(SoundFormat.Hash(Noise(i)), Noise(i)); Ok("album: the newest 64", Directory.GetFiles(Path.Combine(home, "pictures")).Length == 64 && album.Find(SoundFormat.Hash(Noise(169))) != null);
+            File.WriteAllBytes(Path.Combine(home, "picture.bin"), new byte[9]); Ok("album: my own was damaged", new Album(home).Mine == null);
+
+            // drawn round
+            var green = Enumerable.Range(0, Picture.Size).Select(i => (byte)(i % 3 == 1 ? 200 : 20)).ToArray();
+            using (var pic = new Bitmap(30, 30, System.Drawing.Imaging.PixelFormat.Format24bppRgb)) using (var g = Graphics.FromImage(pic)) using (var p = new Portrait(green))
+            {
+                g.Clear(Color.Black); g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias; Look.Face(g, "Ann", false, new RectangleF(4, 4, 22, 22), Look.Bold(8.5f), p);
+                Color mid = pic.GetPixel(15, 15); Ok("round: " + mid, Math.Abs(mid.G - 200) < 4 && Math.Abs(mid.R - 20) < 4 && pic.GetPixel(4, 4).ToArgb() == Color.Black.ToArgb() && pic.GetPixel(25, 25).ToArgb() == Color.Black.ToArgb());
+            }
+        }
+
+        static void PictureShareChecks()
+        {
+            var relay = new FakeRelay(); var room = new Room(Room.NewCode()); Func<string, string> box = t => Convert.ToBase64String(room.Seal(Encoding.UTF8.GetBytes(t)));
+            var ann = new Giver("Ann", FakeRelay.Url, false); var ben = new Giver("Ben", FakeRelay.Url, false); var cy = new Giver("Cy", FakeRelay.Url, true);
+            Func<byte[], SoundRef> give = b => { var r = Picture.Ref(SoundFormat.Hash(b)); ann.Files[r.Hash] = b; return r; };
+            Func<Giver, string> seen = q => { var f = q.Net.Friends().FirstOrDefault(x => x.Name == "Ann"); return f == null ? "nobody" : f.Picture; };
+            Action<Giver, SoundRef> want = (q, r) => q.Net.Want(r, q.Net.Friends().First(x => x.Name == "Ann").Id);
+            byte[] b1 = Noise(1), b2 = Noise(2); var p1 = give(b1); var p2 = give(b2);
+            ann.Net.SetPicture(p1.Hash); foreach (var q in new[] { ann, ben, cy }) q.Net.Join(new Room(room.Code));
+            Ok("picture: friends hear of it", Wait(() => seen(ben) == p1.Hash && seen(cy) == p1.Hash, 20000)); Ok("picture: not sent before someone wants it", relay.Uploads == 0 && relay.Fetched == 0 && ben.Net.Shared().Count == 0);
+            want(ben, p1); Ok("picture: no sound is on its way", ben.Net.Waiting == 0); Ok("picture: arrives", Wait(() => ben.Has(p1) != null, 10000) && ben.Has(p1).SequenceEqual(b1));
+            want(cy, p1); Ok("picture: once for everybody", Wait(() => cy.Has(p1) != null, 10000) && relay.Uploads == 1);
+
+            // another one, whose file is wrong at first
+            ann.Files[p2.Hash] = b1; ann.Net.SetPicture(p2.Hash); Ok("picture: a new one is told", Wait(() => seen(ben) == p2.Hash && seen(cy) == p2.Hash, 8000)); ann.Box.Said.Clear();
+            want(ben, p2); Ok("picture: not the wrong one: " + string.Join(" ", ann.Box.Said), Wait(() => ben.Failed(p2), 15000) && ben.Has(p2) == null && relay.Uploads == 1 && ann.Box.Said.Any(x => x.StartsWith("Your picture was changed")));
+            ann.Files[p2.Hash] = b2; want(ben, p2); Ok("picture: then the right one", Wait(() => ben.Has(p2) != null, 10000) && ben.Has(p2).SequenceEqual(b2));
+            var small = give(new byte[100]); ann.Net.SetPicture(small.Hash); Wait(() => seen(ben) == small.Hash, 8000); want(ben, small); Ok("picture: one of the wrong size is thrown away", Wait(() => ben.Failed(small), 20000) && ben.Has(small) == null);
+
+            // not too many requests, and none for one that is gone
+            var p3 = give(Noise(3)); ann.Net.SetPicture(p3.Hash); Wait(() => seen(ben) == p3.Hash, 8000); ben.Net.PicturesAnHour = 0; want(ben, p3); Thread.Sleep(1500); Ok("picture: waits after too many", ben.Has(p3) == null && !ben.Failed(p3) && ben.Net.IsWaiting(p3.Hash));
+            ann.Net.SetPicture(""); Ok("picture: removed, nobody asks for it any more", Wait(() => seen(ben) == "" && !ben.Net.IsWaiting(p3.Hash), 8000) && !ben.Failed(p3));
+            ben.Net.PicturesAnHour = 100; ann.Net.SetPicture(p3.Hash); Wait(() => seen(ben) == p3.Hash, 8000); want(ben, p3); Ok("picture: later it comes", Wait(() => ben.Has(p3) != null, 10000));
+            foreach (string bad in new[] { "../../x", "", new string('Z', 20), new string('a', 21) }) { ben.Net.FromRelay(room.Topic, box("HERE|00000000000000ee|Eve|-|-|" + Net.NowS() + "|3||" + bad)); Ok("picture: rubbish is none: " + bad, ben.Net.Friends().Any(f => f.Name == "Eve" && f.Presses == 3 && f.Picture == "")); }
+            foreach (var q in new[] { ann, ben, cy }) q.Net.Dispose(); relay.Stop();
+        }
+
+        /// Something like a photo: a person in front of a wall.
+        static Bitmap Someone(int w, int h, Color wall, Color shirt)
+        {
+            var pic = new Bitmap(w, h); float s = h / 100f, m = w / 2f;
+            using (var g = Graphics.FromImage(pic)) using (var skin = new SolidBrush(Color.FromArgb(224, 172, 140))) using (var hair = new SolidBrush(Color.FromArgb(60, 40, 30))) using (var top = new SolidBrush(shirt))
+            {
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias; g.Clear(wall);
+                g.FillEllipse(top, m - 36 * s, 72 * s, 72 * s, 70 * s); g.FillEllipse(hair, m - 23 * s, 14 * s, 46 * s, 50 * s); g.FillEllipse(skin, m - 19 * s, 24 * s, 38 * s, 46 * s);
+            }
+            return pic;
+        }
+
+        /// Pictures in the window: the question, the list, and cutting one's own.
+        static void FaceChecks(string pictures)
+        {
+            string data = Temp("faces"), ini = Path.Combine(data, "PartySoundboard.ini"); Environment.SetEnvironmentVariable("PARTYSOUNDBOARD_DATA", data);
+            try
+            {
+                File.WriteAllText(ini, "name=Ann\r\nvolume=0"); const string code = "K7Q2-M9XD-4PTW"; byte[] face;
+                using (var pic = Someone(96, 96, Color.SteelBlue, Color.Gold)) using (var small = Picture.Draw(pic, new RectangleF(0, 0, 96, 96), 96, 96)) face = Picture.ToBytes(small); string h = SoundFormat.Hash(face);
+                var f = new MainForm(new[] { "--local" }); f.Show(); PumpFor(200); f.JoinRoom(new Room(code)); Func<int, string> row = i => f.List.Rows.Length > i && f.List.Rows[i].Length > 3 ? f.List.Rows[i][3] : "?";
+                var ben = new Giver("Ben", "memory", false); ben.Files[h] = face; ben.Net.SetPicture(h); ben.Net.Join(new Room(code));
+                Ok("faces: asks once: " + f.OfferText, PumpUntil(() => f.OfferText == "Ben has a picture. Show friends' pictures?", 8000) && row(1) == ""); PumpFor(1200); Ok("faces: nothing before the answer", row(1) == "" && !Directory.Exists(Path.Combine(data, "pictures")));
+                f.Answer(true); Ok("faces: Ben's shows", PumpUntil(() => row(1) == h, 10000) && File.Exists(Path.Combine(Path.Combine(data, "pictures"), h + ".bin"))); Ok("faces: no more questions: " + f.OfferText, f.OfferText == "Sounds from friends show up here.");
+                var show = All(f).OfType<Toggle>().Single(c => c.Text == "Show friends' pictures"); Ok("faces: the switch is on", show.Checked); show.Checked = false; Ok("faces: off", row(1) == "" && f.OfferText == "Sounds from friends show up here."); show.Checked = true; Ok("faces: on again", row(1) == h);
+
+                // one's own
+                f.ShowPage(2); PumpFor(50); foreach (var t in TooLong(f)) Ok("text fits (Settings with pictures): " + t, false); string before = Places(f), photo = Photo(Path.Combine(data, "me.png"), System.Drawing.Imaging.ImageFormat.Png, 0);
+                f.CutPicture(ini); Ok("faces: not a picture: " + f.StatusText, f.StatusText == "That isn't a picture that can be read." && !All(f).OfType<Cropper>().Any());
+                f.CutPicture(photo); PumpFor(50); var cut = All(f).OfType<Cropper>().Single(); foreach (var t in TooLong(f)) Ok("text fits (cutting): " + t, false); Ok("faces: only the photo is seen", cut.Visible && All(f).OfType<FaceButton>().All(c => !c.Visible));
+                PostMessageW(cut.View.Handle, 0x100, (IntPtr)0x1B, (IntPtr)1); PumpFor(100); Ok("faces: Esc closes it", !All(f).OfType<Cropper>().Any() && cut.IsDisposed && row(0) == "" && Places(f) == before);
+                f.CutPicture(photo); f.ShowPage(0); PumpFor(50); Ok("faces: another page closes it too", !All(f).OfType<Cropper>().Any() && f.Page == 0);
+                f.CutPicture(photo); cut = All(f).OfType<Cropper>().Single(); cut.View.MoveBy(1e6, 0); cut.Use(); PumpFor(100); byte[] mine = File.ReadAllBytes(Path.Combine(data, "picture.bin")); string my = SoundFormat.Hash(mine);
+                using (var pic = Picture.ToBitmap(mine)) Ok("faces: mine: " + f.StatusText, Hue(pic, 5, 48) == "red" && Hue(pic, 90, 48) == "red" && row(0) == my && f.Page == 2 && Places(f) == before);
+                Ok("faces: Ben hears of it", PumpUntil(() => ben.Net.Friends().Any(x => x.Picture == my), 8000)); ben.Net.Want(Picture.Ref(my), ben.Net.Friends()[0].Id); Ok("faces: and can have it", PumpUntil(() => ben.Has(Picture.Ref(my)) != null, 10000) && ben.Has(Picture.Ref(my)).SequenceEqual(mine));
+
+                // how it looks at every scale: the room, Settings and cutting
+                string big = Path.Combine(data, "big.jpg"); using (var pic = Someone(1500, 1000, Color.DarkSeaGreen, Color.MidnightBlue)) pic.Save(big, System.Drawing.Imaging.ImageFormat.Jpeg);
+                f.CutPicture(big); All(f).OfType<Cropper>().Single().Use(); ben.Net.Play(); PumpFor(500); f.Press(Combo.Tab); PumpFor(300);
+                if (pictures != null) PumpUntil(() => !All(f).Any(c => c is Label && c.Text.StartsWith("Windows can't play")), 8000); // where there is no sound card
+                foreach (float k in Scales)
+                {
+                    f.Rescale(k); string at = (int)Math.Round(k * 100) + "%";
+                    foreach (string what in new[] { "room", "settings", "cutting" })
+                    {
+                        if (what == "cutting") f.CutPicture(big); else f.ShowPage(what == "room" ? 0 : 2);
+                        PumpFor(30); foreach (var t in TooLong(f)) Ok("text fits (faces, " + what + ", " + at + "): " + t, false); foreach (var t in Covered(f)) Ok("faces, " + what + ", " + at + ", " + t, false);
+                        if (pictures != null && k <= 2) SavePage(f, Path.Combine(pictures, "faces " + what + " " + (int)Math.Round(k * 100) + ".png"));
+                    }
+                }
+                f.Rescale(1); f.ShowPage(2); PumpFor(50); Ok("faces: back at 100%", !All(f).OfType<Cropper>().Any() && Places(f) == before);
+                f.SetPicture(null); Ok("faces: removed", row(0) == "" && !File.Exists(Path.Combine(data, "picture.bin")) && PumpUntil(() => ben.Net.Friends().Any(x => x.Picture == ""), 8000));
+                f.LeaveRoom(); f.Close(); PumpFor(50); ben.Net.Dispose(); Ok("faces: the answer is saved", File.ReadAllLines(ini).Contains("pictures=on"));
+            }
+            catch (Exception ex) { Ok("pictures in the window: " + ex, false); }
+            finally { Environment.SetEnvironmentVariable("PARTYSOUNDBOARD_DATA", null); }
         }
 
         // ---- other kinds of files

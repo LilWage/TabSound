@@ -211,12 +211,13 @@ namespace PartySoundboard
         public long LastHiMs = -100000, TheirMs, TheirMsAt;
         public int Rtt = -1, Presses;
         public SoundRef[] Sounds = new SoundRef[0]; // what they have on their keys
+        public string Picture = "";                 // the hash of their picture, if they have one
         public DateTime LastPlay = DateTime.MinValue, TryingSince = DateTime.UtcNow;
     }
 
     public class FriendInfo
     {
-        public string Name;
+        public string Id, Name, Picture;
         public bool Direct;
         public int Rtt, Presses;
     }
@@ -235,8 +236,8 @@ namespace PartySoundboard
         public string RelayBase = "https://ntfy.sh";  // "memory" in tests
         public string[] StunServers = { "stun.l.google.com:19302", "stun.cloudflare.com:3478", "stun1.l.google.com:19302" };
         public event Action Changed;
-        /// Who, whether it was this PC, which sound (null: everyone's own Tab sound), and whether from an extra key.
-        public event Action<string, bool, SoundRef, bool> Played;
+        /// Who, whether it was this PC, which sound (null: everyone's own Tab sound), whether from an extra key, and the hash of their picture.
+        public event Action<string, bool, SoundRef, bool, string> Played;
         public event Action<string> Info;
 
         int session; // goes up with every join and leave, so whatever belongs to an earlier one ends
@@ -423,7 +424,7 @@ namespace PartySoundboard
         public void Play(SoundRef sound = null, bool extra = false)
         {
             var h = Played;
-            if (h != null) h(Name, true, sound, extra);
+            if (h != null) h(Name, true, sound, extra, "");
             var r = room;
             if (r == null) return;
             int s = Interlocked.Increment(ref seq);
@@ -447,7 +448,7 @@ namespace PartySoundboard
             lock (gate)
             {
                 foreach (var p in peers.Values)
-                    list.Add(new FriendInfo { Name = p.Name, Direct = p.Direct != null && Alive(p) && !NoDirect, Rtt = p.Rtt, Presses = p.Presses });
+                    list.Add(new FriendInfo { Id = p.Id, Name = p.Name, Picture = p.Picture, Direct = p.Direct != null && Alive(p) && !NoDirect, Rtt = p.Rtt, Presses = p.Presses });
             }
             return list.OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase).ToList();
         }
@@ -607,6 +608,7 @@ namespace PartySoundboard
                     peer.Lan = lan;
                     if (p.Length > 6) Count(peer, p[6]); // (older versions don't send these)
                     if (p.Length > 7) peer.Sounds = SoundRef.ParseAll(p[7]);
+                    peer.Picture = p.Length > 8 && SoundRef.IsHash(p[8]) ? p[8] : "";
                     peer.LastRelay = DateTime.UtcNow;
                 }
                 if (kind == "HERE") lock (gate) asked = true; // a newcomer: Tick tells them about us
@@ -683,7 +685,7 @@ namespace PartySoundboard
                 if (isNew)
                 {
                     var h = Played;
-                    if (h != null) h(peer.Name, false, sound, kind == "SND");
+                    if (h != null) h(peer.Name, false, sound, kind == "SND", peer.Picture);
                 }
             }
         }
@@ -717,7 +719,7 @@ namespace PartySoundboard
         {
             lastPresence = DateTime.UtcNow;
             string sounds;
-            lock (gate) { sounds = SoundRef.PackAll(mine); mineChanged = DateTime.MinValue; }
+            lock (gate) { sounds = SoundRef.PackAll(mine) + (picture == "" ? "" : "|" + picture); mineChanged = DateTime.MinValue; }
             Publish(kind + "|" + Id + "|" + Clean(Name) + "|" + (NoDirect ? "-|-" : Ep(Public) + "|" + Ep(Lan)) + "|" + NowS() + "|" + seq + "|" + sounds, room, 0);
         }
 

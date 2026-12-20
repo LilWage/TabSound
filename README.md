@@ -40,7 +40,7 @@ added below it:
 
 1. Click **Add a key** (or **Set key** in a row) and press one: Ctrl, Shift or Alt together with another key, or F1 to
    F12 or a number pad key alone. (Shift with a letter or digit also plays when you type a capital, like in a chat.)
-2. Click **Choose a sound...**, or drop files onto the page.
+2. Click **Choose a sound...**, or drop files onto the page. Or make one: see below.
 
 ▶ plays it only for you, the bin empties the row, and ↺ gives Tab its default clip back. Changes are saved right away.
 The page works with the keyboard too: the Tab key goes from button to button, row by row (it plays nothing in
@@ -50,11 +50,25 @@ Almost any sound file works, like mp3, wav, ogg (also voice messages), m4a, flac
 to about two minutes fit. Whatever friends couldn't play is converted to mp3 or wav on your PC. A copy is kept in the `sounds`
 folder next to the program, so the original can be moved or deleted.
 
+To **record a sound**, click **Record** on the Sounds page, speak into your microphone and click **Stop** (Esc throws it
+away). The quiet at both ends is cut off, and the recording goes into the first free row, which then waits for its key. It
+can be up to two minutes long and uses the microphone that is the default in Windows. Like every sound on a key, friends
+in your room are offered it.
+
+### Your picture
+
+In **Settings**, click the round picture next to your name and choose a photo. Drag and zoom until the circle shows what
+you like, then click **Use it**. Friends in your room see it instead of your first letter. Click the picture again to change
+or remove it.
+
+The first time a friend has a picture, PartySoundboard asks whether to **show friends' pictures**. If you accept, theirs and
+later ones load by themselves; the switch in Settings turns them all off. Friends with an older version see letters.
+
 ### Sounds from friends
 
 When a friend puts a new sound on a key, also on Tab, the **Sounds from friends** card on the Room page asks whether you
 want it. **Accept** fetches it once; from then on their key plays it on your PC. **No** keeps it away, and **Ask again**
-on the Sounds page brings the question back. Nothing is fetched before you accept; until then their Tab plays your own Tab sound. The friend has to be in
+on the Sounds page brings the question back. No sound is fetched before you accept it; until then their Tab plays your own Tab sound. The friend has to be in
 the room while you fetch it. Only share sounds you are allowed to share.
 
 ### Updates
@@ -80,7 +94,12 @@ You can check that: in [`src/Keys.cs`](src/Keys.cs) `RawKeys` receives the keys 
 
 - A friend's PC can make yours play a sound you picked or accepted, at your volume, a few times a second at most.
   There is no chat and there are no commands.
-- Files from friends are fetched only after you accept them. They have to be exactly the file that was announced, no
+- The microphone is open only between **Record** and **Stop**, at most two minutes, and never while the Sounds page is
+  closed. The recording is kept in the `sounds` folder; friends are offered it once it is in a row.
+- Friends' pictures are fetched only after you said yes to them once; after that, new ones come without asking. A picture is
+  always 96 by 96 plain pixels: it is never opened as an image file, and anything else is thrown away. Of your own photo, only
+  the part in the circle is sent, without the place, date or anything else the file says. Friends who get it can keep it.
+- Sounds from friends are fetched only after you accept them. They have to be exactly the file that was announced, no
   larger than 1.9 MB, and an mp3 or wav file on the inside too; anything else is thrown away. They are only ever
   played, never opened as a program. Still, accept sounds only from people you trust.
 - PCs connect to each other directly (UDP). Friends in your room can therefore see your internet address.
@@ -92,7 +111,7 @@ You can check that: in [`src/Keys.cs`](src/Keys.cs) `RawKeys` receives the keys 
   three hours.
 - The relay takes 250 messages a day from each internet connection. While a friend is connected through it, each
   press costs one, and so does every nine minutes to say you are still there. Joining, greeting someone who joins, changing
-  your sounds and sending or accepting one cost about one each. When they are used up, PartySoundboard says when the relay
+  your sounds or picture and sending or fetching one cost about one each. When they are used up, PartySoundboard says when the relay
   is back and goes on by itself; direct friends aren't affected.
 - Google's and Cloudflare's public STUN servers are asked for the internet address of your PC, unless you
   hide it.
@@ -119,11 +138,12 @@ On GitHub, the version comes from the release's tag (like `v2.0`); otherwise fro
 | `SoundsWindow.cs` | the Sounds page |
 | `Look.cs` | the size of everything, the text, the colours and colour pairs, the dark window frame, and the buttons, switches, cards and fields it draws |
 | `Dashboard.cs` | the numbers, recent plays and pictures of the Room page |
+| `Picture.cs` | the pictures of people: cutting your own, keeping friends' |
 | `Keys.cs` | noticing the keys |
-| `Sounds.cs` | sound files and playing them |
+| `Sounds.cs` | sound files, playing them, and recording |
 | `Convert.cs`, `Vorbis.cs` | turning other files into mp3 or wav |
 | `Net.cs` | rooms, encryption, connections |
-| `Sharing.cs` | sending sound files to friends |
+| `Sharing.cs` | sending sound files and pictures to friends |
 | `Updater.cs` | updates |
 | `Tests.cs`, `Tests2.cs` | the checks |
 

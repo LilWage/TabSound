@@ -1,5 +1,5 @@
 // "Sounds": Tab and ten more keys with a sound each. All rows are always there, so nothing scrolls or moves. It is a page
-// of the main window (a form inside it), beside a card about what files work and one about refused sounds.
+// of the main window (a form inside it), beside cards for recording, about what files work and about refused sounds.
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -29,7 +29,12 @@ namespace PartySoundboard
         readonly RoundButton[] btnKey = new RoundButton[Rows + 1], btnSound = new RoundButton[Rows + 1], btnPlay = new RoundButton[Rows + 1], btnClear = new RoundButton[Rows + 1];
         readonly Label lblStatus, lblRefused;
         readonly Button btnAgain;
-        readonly Card card;
+        readonly Card card, cardRecord;
+        readonly TextBox txtRecord;
+        readonly RoundButton btnRecord;
+        readonly Meter meter;
+        readonly Recorder recorder = new Recorder();
+        readonly Timer recording = new Timer { Interval = 50 };
         int capturing = -1;
 
         public event Action Changed;             // keys or sounds: save and tell friends
@@ -93,11 +98,33 @@ namespace PartySoundboard
             card.Controls.Add(lblStatus);
             Controls.Add(card);
 
+            // the microphone: what it records goes into the first free row
+            cardRecord = new Card(590, 0, 254, 136, "Record a sound");
+            var name = new Field(12, 36, 230, 32) { Hint = "Name it, if you like" };
+            txtRecord = name.Box;
+            txtRecord.AccessibleName = "Name of the recording";
+            txtRecord.MaxLength = 24;
+            txtRecord.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; btnRecord.PerformClick(); } };
+            cardRecord.Controls.Add(name);
+            meter = new Meter(12, 78, 230);
+            cardRecord.Controls.Add(meter);
+            btnRecord = Look.Btn("", 12, 92, 230, 32, false);
+            btnRecord.Click += (s, e) => { if (recorder.On) Finish(); else Record(); };
+            cardRecord.Controls.Add(btnRecord);
+            Controls.Add(cardRecord);
+            recording.Tick += (s, e) =>
+            {
+                recorder.Take();
+                if (recorder.Lost || recorder.Seconds >= Recorder.MaxSeconds) Finish(); else ShowRecording();
+            };
+            VisibleChanged += (s, e) => { if (!Visible) Finish(); }; // never records without being seen
+            ShowRecording();
+
             // what works, and the folder the copies go to
-            var works = new Card(590, 0, 254, 206, "What works");
-            works.Controls.Add(Look.Para("mp3, wav, ogg, m4a, flac, wma, and the sound of a video like mp4. Up to about two minutes.", 9, 36, 236, 58, 9.75f, Look.Fg));
-            works.Controls.Add(Look.Para("A copy goes into the sounds folder, so the original can be moved or deleted.", 9, 98, 236, 52, 9f, Look.Dim));
-            var folder = Look.Btn("Open the folder", 12, 162, 230, 32, false);
+            var works = new Card(590, 146, 254, 176, "What works");
+            works.Controls.Add(Look.Para("mp3, wav, ogg, m4a, flac, wma, and the sound of a video like mp4. Up to about two minutes.", 9, 36, 236, 54, 9.75f, Look.Fg));
+            works.Controls.Add(Look.Para("A copy goes into the sounds folder, so the original can be moved or deleted.", 9, 90, 236, 32, 9f, Look.Dim));
+            var folder = Look.Btn("Open the folder", 12, 132, 230, 32, false);
             folder.Icon = "folder";
             folder.Click += (s, e) => OpenFolder();
             folder.TabIndex = (Rows + 1) * 4;
@@ -105,10 +132,10 @@ namespace PartySoundboard
             Controls.Add(works);
 
             // friends' sounds that were refused
-            var refused = new Card(590, 216, 254, 256, "Sounds you said No to");
-            lblRefused = Look.Para("", 9, 36, 236, 80, 9.75f, Look.Fg);
+            var refused = new Card(590, 332, 254, 140, "Sounds you said No to");
+            lblRefused = Look.Para("", 9, 36, 236, 56, 9.75f, Look.Fg);
             refused.Controls.Add(lblRefused);
-            btnAgain = Look.Btn("Ask again", 12, 212, 230, 32, false);
+            btnAgain = Look.Btn("Ask again", 12, 96, 230, 32, false);
             btnAgain.AccessibleName = "Ask again about refused ones";
             btnAgain.Click += (s, e) => { if (AskAgain != null) AskAgain(); Say("Friends' sounds you said No to are offered again.", false); CanAskAgain = false; };
             btnAgain.TabIndex = (Rows + 1) * 4 + 1;
@@ -221,6 +248,7 @@ namespace PartySoundboard
 
         protected override bool ProcessCmdKey(ref Message m, Keys keyData)
         {
+            if (recorder.On && capturing < 0 && keyData == Keys.Escape) { Discard(); return true; }
             if (capturing < 0 && keyData == Keys.Escape && TopLevel) { Close(); return true; } // it only hides
             if (capturing < 0) return base.ProcessCmdKey(ref m, keyData);
             return TakeKey(ref m, keyData);
@@ -270,13 +298,21 @@ namespace PartySoundboard
             try { s = library.Add(path); }
             catch (InvalidDataException ex) { Say(ex.Message, true); return false; }
             catch (Exception) { Say("That file couldn't be copied. Is the disk full or write-protected?", true); return false; }
+            Placed(i, s);
+            return true;
+        }
+
+        /// A new sound for a row: says so, and waits for its key if it has none yet.
+        void Placed(int i, SoundFile s)
+        {
             Put(i, s);
-            if (i == TabRow) { Say("Tab plays " + s.Ref.Title + "." + (s.Ref.Hash == Sound.DefaultHash ? "" : " Friends are asked once to accept it."), false); Done(); return true; }
+            if (i == TabRow) { Say("Tab plays " + s.Ref.Title + "." + (s.Ref.Hash == Sound.DefaultHash ? "" : " Friends are asked once to accept it."), false); Done(); return; }
             Say(keys[i].Key.IsNone ? s.Ref.Title + " is in. Now press its key." : keys[i].Key.Name + " plays " + s.Ref.Title + ".", false);
             Done();
             if (keys[i].Key.IsNone && Visible) { WaitForKey(i); Say("Now press the key for " + s.Ref.Title + ", like Ctrl+1.", false); }
-            return true;
         }
+
+        int FreeRow() { return Array.FindIndex(keys, k => k.Sound == null && k.Missing == ""); }
 
         void Put(int i, SoundFile s) { var k = At(i); k.Sound = s; k.Missing = k.Alone = ""; }
 
@@ -289,7 +325,7 @@ namespace PartySoundboard
             Cursor.Current = Cursors.WaitCursor;
             foreach (string f in files)
             {
-                int i = done == 0 && row >= 0 ? row : Array.FindIndex(keys, k => k.Sound == null && k.Missing == "");
+                int i = done == 0 && row >= 0 ? row : FreeRow();
                 if (i < 0) { left++; continue; }
                 try { Put(i, library.Add(f)); done++; }
                 catch (InvalidDataException ex) { error = ex.Message; }
@@ -321,6 +357,69 @@ namespace PartySoundboard
             keys[i].Missing = "";
             Say(Hint, false);
             Done();
+        }
+
+        // ---- recording
+
+        void Record()
+        {
+            StopCapture(Hint, false);
+            if (FreeRow() < 0) { Say("All " + Rows + " rows have a sound. Empty one with its bin first.", true); return; }
+            string why = recorder.Start();
+            if (why != null) { Say(why, true); return; }
+            recording.Start();
+            ShowRecording();
+            Say("Recording. Click Stop when you're done, or press Esc to throw it away.", false);
+        }
+
+        void ShowRecording()
+        {
+            bool on = recorder.On;
+            string text = on ? "Stop" : "Record";
+            if (btnRecord.Text != text)
+            {
+                btnRecord.Text = text;
+                btnRecord.Icon = on ? "square" : "dot";
+                btnRecord.Strong = on;
+                btnRecord.AccessibleName = on ? "Stop recording" : "Record with the microphone";
+            }
+            int s = (int)recorder.Seconds;
+            cardRecord.Aside = on ? s / 60 + ":" + (s % 60).ToString("00") : "";
+            meter.Level = recorder.Level;
+        }
+
+        void Finish()
+        {
+            if (!recorder.On) return;
+            recording.Stop();
+            short[] all = recorder.Stop();
+            ShowRecording();
+            Recorded(all);
+        }
+
+        void Discard()
+        {
+            recording.Stop();
+            recorder.Stop();
+            ShowRecording();
+            Say("The recording was thrown away.", false);
+        }
+
+        /// Keeps what was recorded, without the quiet at its ends, and puts it into the first free row.
+        public bool Recorded(short[] all)
+        {
+            short[] heard = Recorder.Trim(all);
+            if (heard.Length == 0) { Say("Nothing was heard. Check the microphone in Windows' sound and privacy settings.", true); return false; }
+            SoundFile s;
+            Cursor.Current = Cursors.WaitCursor; // a long one takes a moment to convert
+            try { s = library.AddRecorded(new Pcm { Rate = Recorder.Rate, Channels = 1, Samples = heard }, txtRecord.Text); }
+            catch (InvalidDataException ex) { Say(ex.Message, true); return false; }
+            catch (Exception) { Say("The recording couldn't be saved. Is the disk full or write-protected?", true); return false; }
+            txtRecord.Text = "";
+            int i = FreeRow();
+            if (i < 0) Say("All " + Rows + " rows are full now. The recording is in the sounds folder.", true);
+            else Placed(i, s);
+            return true;
         }
 
         void OpenFolder()
@@ -367,6 +466,12 @@ namespace PartySoundboard
         {
             base.OnHandleCreated(e);
             if (TopLevel) Look.Frame(this);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { recording.Dispose(); recorder.Dispose(); }
+            base.Dispose(disposing);
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)

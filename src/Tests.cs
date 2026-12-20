@@ -116,7 +116,7 @@ namespace PartySoundboard
             {
                 Net = new Net { Name = name, RelayBase = relay, NoDirect = noDirect };
                 if (local) Net.Bind = IPAddress.Loopback;
-                Net.Played += (who, me, s, extra) => { if (!me) lock (Heard) { Heard.Add(who); Last = s; LastExtra = extra; } };
+                Net.Played += (who, me, s, extra, face) => { if (!me) lock (Heard) { Heard.Add(who); Last = s; LastExtra = extra; } };
                 Net.Info += s => { lock (Heard) Said.Add(s); if (Loud) Console.WriteLine("  [" + name + "] " + s); };
                 Net.Start();
             }
@@ -275,7 +275,7 @@ namespace PartySoundboard
             if (args.Length == 4 && args[0] == "update") return UpdateTests(args[1], args[2], args[3]);
             if (args.Length == 3 && args[0] == "ui") return UiTests(args[1], args[2] == "-" ? null : args[2]);
             if (args.Length == 3 && args[0] == "rename") return RenameTests(args[1], args[2]);
-            KeyChecks(); FileChecks(); ConvertChecks(); string pictures = args.Contains("pictures") ? Directory.CreateDirectory("pictures").FullName : null; FontChecks(); FittingChecks(); ScaleChecks(pictures); ProgramChecks(pictures); if (!args.Contains("nosound")) OneAtATime(); ShareChecks(); ReviewChecks();
+            KeyChecks(); FileChecks(); ConvertChecks(); string pictures = args.Contains("pictures") ? Directory.CreateDirectory("pictures").FullName : null; FontChecks(); FittingChecks(); ScaleChecks(pictures); ProgramChecks(pictures); PictureChecks(); FaceChecks(pictures); if (!args.Contains("nosound")) OneAtATime(); ShareChecks(); PictureShareChecks(); ReviewChecks();
             if (args.Contains("new")) { Console.WriteLine(good + " ok, " + bad + " failed"); return bad; }
             // room codes and sealing
             Ok("code tidy", Room.Normalize(" k7q2 m9xd-4ptw ") == "K7Q2-M9XD-4PTW");
@@ -291,6 +291,7 @@ namespace PartySoundboard
             Ok("rubbish", r.Open(new byte[3]) == null && r.Open(new byte[64]) == null && r.Open(null) == null);
             Ok("topic hides code", !r.Topic.ToUpper().Contains(codes[0].Replace("-", "")));
 
+            RecordChecks();
             // address lookup
             byte[] tx = Enumerable.Range(1, 12).Select(i => (byte)i).ToArray();
             byte[] resp = new byte[32]; resp[0] = 1; resp[1] = 1; resp[3] = 12; resp[4] = 0x21; resp[5] = 0x12; resp[6] = 0xA4; resp[7] = 0x42; Buffer.BlockCopy(tx, 0, resp, 8, 12);
@@ -542,8 +543,12 @@ namespace PartySoundboard
                     }
                     Ok("page " + page + " has cards to check: " + boxes, boxes >= 2);
                 }
+                // a recording, without a microphone
+                var sw1 = form.SoundsForm; var made = Enumerable.Range(0, Recorder.Rate).Select(i => (short)(9000 * Math.Sin(i / 20.0))).ToArray();
+                Ok("silence isn't kept: " + sw1.StatusText, !sw1.Recorded(new short[Recorder.Rate]) && form.Bindings[0].Sound == null && sw1.StatusText.StartsWith("Nothing was heard."));
+                Ok("a recording goes into the first free row: " + sw1.StatusText, sw1.Recorded(made) && form.Bindings[0].Sound != null && form.Bindings[0].Sound.Ref.Title == "recording 1" && form.Bindings[1].Sound == null && !sw1.IsCapturing);
             }
-            Directory.Delete(data, true);
+            Sound.Close(); Directory.Delete(data, true);
 
             if (args.Contains("online"))
             {

@@ -463,12 +463,13 @@ namespace PartySoundboard
 
         public const TextFormatFlags OneLine = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
 
-        // the round pictures with a friend's first letter: a dark colour and a light one, the same for the same name everywhere
+        // the round pictures of people: their own picture, or else their first letter with a dark colour and a light one, the same for the same name everywhere
         static readonly int[][] Faces = { new[] { 0x13304D, 0x8CC4FF }, new[] { 0x3D1A33, 0xFF9ED6 }, new[] { 0x173A2A, 0x86E0B0 },
             new[] { 0x4A2A12, 0xFFB37A }, new[] { 0x3F3410, 0xF5D06B }, new[] { 0x2E1F4D, 0xC4A8FF } };
 
-        public static void Face(Graphics g, string name, bool me, RectangleF r, Font f)
+        public static void Face(Graphics g, string name, bool me, RectangleF r, Font f, Portrait picture = null)
         {
+            if (picture != null) { picture.Paint(g, r); return; }
             Color bg, fg;
             if (me) { bg = AccWeak; fg = AccLight; }
             else
@@ -532,6 +533,12 @@ namespace PartySoundboard
                         break;
                     case "folder":
                         g.DrawPolygon(p, new[] { new PointF(3, 6), new PointF(9.5f, 6), new PointF(11.5f, 8), new PointF(21, 8), new PointF(21, 19), new PointF(3, 19) });
+                        break;
+                    case "dot":
+                        g.FillEllipse(b, 5, 5, 14, 14);
+                        break;
+                    case "square":
+                        using (var r = Round(new RectangleF(5.5f, 5.5f, 13, 13), 2)) g.FillPath(b, r);
                         break;
                     case "check":
                         g.DrawLines(p, new[] { new PointF(5, 12.5f), new PointF(9.5f, 17), new PointF(19, 7) });
@@ -835,6 +842,31 @@ namespace PartySoundboard
         }
     }
 
+    /// A text box that can show grey words while it is empty. (Windows' own way needs its newer look to be switched on, and
+    /// draws them with other letters than the rest of the app.)
+    public class HintBox : TextBox
+    {
+        static readonly Font letters = Look.Body(9.75f);
+        string hint = "";
+        public string Hint { set { hint = value ?? ""; Invalidate(); } }
+
+        protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); if (hint != "") Invalidate(); }
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            bool print = m.Msg == 0x318; // WM_PRINTCLIENT: into a picture; 0xF is WM_PAINT
+            if ((!print && m.Msg != 0xF) || hint == "" || TextLength > 0) return;
+            using (var g = print ? Graphics.FromHdc(m.WParam) : CreateGraphics())
+            using (var e = new PaintEventArgs(g, ClientRectangle))
+            {
+                int W, H;
+                Look.Start(e, this, out W, out H);
+                Look.Draw(g, hint, letters, new Rectangle(2, 0, W - 2, H), Look.Dim, Look.OneLine); // beside the cursor
+            }
+        }
+    }
+
     /// A text box in a round black frame. The frame turns to the accent colour while one types in it.
     public class Field : Control
     {
@@ -850,7 +882,7 @@ namespace PartySoundboard
             Location = new Point(x, y);
             Size = new Size(w, h);
             Cursor = Cursors.IBeam;
-            Box = new TextBox { BorderStyle = BorderStyle.None, BackColor = Look.Bg, ForeColor = Look.Head };
+            Box = new HintBox { BorderStyle = BorderStyle.None, BackColor = Look.Bg, ForeColor = Look.Head };
             Look.Smooth(Box);
             Suit();
             Box.GotFocus += (s, e) => Invalidate();
@@ -870,6 +902,9 @@ namespace PartySoundboard
             Box.Width = Width - 2 * Look.Px(12);
             Box.Location = new Point(Look.Px(12), (Height - Box.Height) / 2);
         }
+
+        /// Grey words that show while the box is empty.
+        public string Hint { set { ((HintBox)Box).Hint = value; } }
 
         void Hover(bool on) { if (over != on) { over = on; Invalidate(); } }
 
@@ -1061,6 +1096,10 @@ namespace PartySoundboard
             }
         }
 
+        Portrait face;
+        /// Your own picture; null for the first letter of your name.
+        public Portrait Face { set { face = value; Invalidate(); } }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             int W, H;
@@ -1075,7 +1114,7 @@ namespace PartySoundboard
                 float h = p.On ? 32 : 12;
                 Look.Fill(g, Look.Head, new RectangleF(-4, Look.At(p).Top + (Look.At(p).Height - h) / 2, 8, h), 4);
             }
-            Look.Face(g, me == "" ? "?" : me, true, new RectangleF(17, H - 44, 30, 30), letter);
+            Look.Face(g, me == "" ? "?" : me, true, new RectangleF(17, H - 44, 30, 30), letter, face);
         }
     }
 

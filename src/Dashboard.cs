@@ -68,7 +68,7 @@ namespace PartySoundboard
     public class Feed : Control
     {
         public const int Row = 32, Most = 30;
-        class Play { public string Who, What, Key; public bool Me; public DateTime When; }
+        class Play { public string Who, What, Key, Picture; public bool Me; public DateTime When; }
         readonly List<Play> plays = new List<Play>();
         static readonly Font body = Look.Body(9.75f), bold = Look.Bold(9.75f), small = Look.Body(9f), letter = Look.Bold(8f), key = Look.Mono(8.5f, true);
 
@@ -83,10 +83,12 @@ namespace PartySoundboard
         }
 
         public int Count { get { return plays.Count; } }
+        /// The picture with this hash, or whose own it is; null for the first letter.
+        public Func<string, bool, Portrait> Pictures = (hash, me) => null;
 
-        public void Add(string who, bool me, string what, string keyName)
+        public void Add(string who, bool me, string what, string keyName, string picture)
         {
-            plays.Insert(0, new Play { Who = who, Me = me, What = what, Key = keyName ?? "", When = DateTime.Now });
+            plays.Insert(0, new Play { Who = who, Me = me, What = what, Key = keyName ?? "", Picture = picture ?? "", When = DateTime.Now });
             if (plays.Count > Most) plays.RemoveAt(plays.Count - 1);
             AccessibilityNotifyClients(AccessibleEvents.NameChange, -1);
             AccessibleDescription = who + " played " + what;
@@ -119,7 +121,7 @@ namespace PartySoundboard
                 var p = plays[i];
                 int y = i * Row;
                 Look.Thin(g, Look.Edge, 4, y, W - 8, 1);
-                Look.Face(g, p.Who, p.Me, new RectangleF(6, y + (Row - 20) / 2f + 1, 20, 20), letter);
+                Look.Face(g, p.Who, p.Me, new RectangleF(6, y + (Row - 20) / 2f + 1, 20, 20), letter, Pictures(p.Picture, p.Me));
                 int whenW = 70, keyW = p.Key == "" ? 0 : Look.Width(g, p.Key, key) + 14, right = W - whenW - 6 - (keyW > 0 ? keyW + 10 : 0);
                 int x = 34;
                 foreach (var part in new[] { Tuple.Create(p.Who, bold, Look.Fg), Tuple.Create("played", small, Look.Dim), Tuple.Create(p.What, body, Look.SecLight) })
@@ -224,6 +226,45 @@ namespace PartySoundboard
                 float fx = cx + (float)(150 * Math.Cos(a)), fy = cy + (float)(150 * Math.Sin(a));
                 Look.Face(g, f.Item1, f.Item1 == "Ann", new RectangleF(fx - 20, fy - 20, 40, 40), letter);
             }
+        }
+    }
+
+    /// How loud the microphone is, while something is recorded.
+    public class Meter : Control
+    {
+        double level;
+
+        public Meter(int x, int y, int w)
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            Location = new Point(x, y);
+            Size = new Size(w, 4);
+            TabStop = false;
+            AccessibleRole = AccessibleRole.Graphic;
+            AccessibleName = "How loud the microphone is";
+        }
+
+        /// 0 to 1. It falls slowly, so short sounds can be seen too; 0 empties it at once.
+        public double Level
+        {
+            set
+            {
+                double v = value <= 0 ? 0 : Math.Max(value, level * .85);
+                if (v == level) return;
+                level = v;
+                Invalidate();
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            int W, H;
+            var g = Look.Start(e, this, out W, out H);
+            g.Clear(BackColor);
+            Look.Fill(g, Look.Box, new RectangleF(0, 0, W, H), 2);
+            // as the ear hears it: 50 dB from end to end
+            float w = level <= 0 ? 0 : W * (float)Math.Max(0, Math.Min(1, 1 + Math.Log10(level) / 2.5));
+            if (w >= H) Look.Fill(g, level > .95 ? Look.Warn : Look.GoodText, new RectangleF(0, 0, w, H), 2);
         }
     }
 
