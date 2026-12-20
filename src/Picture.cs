@@ -303,7 +303,7 @@ namespace PartySoundboard
 
         /// How much of the photo is seen, as the side of a square.
         double Seen { get { return Math.Min(photo.Width, photo.Height) / zoom; } }
-        public RectangleF Part { get { double s = Seen; return new RectangleF((float)(cx - s / 2), (float)(cy - s / 2), (float)s, (float)s; } }
+        public RectangleF Part { get { double s = Seen; return new RectangleF((float)(cx - s / 2), (float)(cy - s / 2), (float)s, (float)s); } }
 
         /// From 1, as much as fits, to 4.
         public double Zoom { get { return zoom; } set { zoom = Math.Max(1, Math.Min(4, value)); MoveBy(0, 0); } }
