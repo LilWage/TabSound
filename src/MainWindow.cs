@@ -828,7 +828,7 @@ namespace PartySoundboard
             p.Controls.Add(general);
 
             p.Controls.Add(Section("Privacy", L, 324));
-            var privacy = new Card(L, 346, LW, 176, "") { AccessibleName = "Privacy" };
+            var privacy = new Card(L, 346, LW, 186, "") { AccessibleName = "Privacy" };
             privacy.Rule(56);
             privacy.Rule(112);
             chkHide = new Toggle("Hide my internet address from friends (a bit slower)", "Off: friends connect to your PC directly and can see its internet address.", 0, 0, LW, cfg.Hide);

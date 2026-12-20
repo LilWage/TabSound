@@ -290,13 +290,26 @@ namespace PartySoundboard
             foreach (var q in new[] { ann, ben, cy }) q.Net.Dispose(); relay.Stop();
         }
 
+        /// Something like a photo: a person in front of a wall.
+        static Bitmap Someone(int w, int h, Color wall, Color shirt)
+        {
+            var pic = new Bitmap(w, h); float s = h / 100f, m = w / 2f;
+            using (var g = Graphics.FromImage(pic)) using (var skin = new SolidBrush(Color.FromArgb(224, 172, 140))) using (var hair = new SolidBrush(Color.FromArgb(60, 40, 30))) using (var top = new SolidBrush(shirt))
+            {
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias; g.Clear(wall);
+                g.FillEllipse(top, m - 36 * s, 72 * s, 72 * s, 70 * s); g.FillEllipse(hair, m - 23 * s, 14 * s, 46 * s, 50 * s); g.FillEllipse(skin, m - 19 * s, 24 * s, 38 * s, 46 * s);
+            }
+            return pic;
+        }
+
         /// Pictures in the window: the question, the list, and cutting one's own.
-        static void FaceChecks()
+        static void FaceChecks(string pictures)
         {
             string data = Temp("faces"), ini = Path.Combine(data, "PartySoundboard.ini"); Environment.SetEnvironmentVariable("PARTYSOUNDBOARD_DATA", data);
             try
             {
-                File.WriteAllText(ini, "name=Ann\r\nvolume=0"); const string code = "K7Q2-M9XD-4PTW"; byte[] face = Noise(11); string h = SoundFormat.Hash(face);
+                File.WriteAllText(ini, "name=Ann\r\nvolume=0"); const string code = "K7Q2-M9XD-4PTW"; byte[] face;
+                using (var pic = Someone(96, 96, Color.SteelBlue, Color.Gold)) using (var small = Picture.Draw(pic, new RectangleF(0, 0, 96, 96), 96, 96)) face = Picture.ToBytes(small); string h = SoundFormat.Hash(face);
                 var f = new MainForm(new[] { "--local" }); f.Show(); PumpFor(200); f.JoinRoom(new Room(code)); Func<int, string> row = i => f.List.Rows.Length > i && f.List.Rows[i].Length > 3 ? f.List.Rows[i][3] : "?";
                 var ben = new Giver("Ben", "memory", false); ben.Files[h] = face; ben.Net.SetPicture(h); ben.Net.Join(new Room(code));
                 Ok("faces: asks once: " + f.OfferText, PumpUntil(() => f.OfferText == "Ben has a picture. Show friends' pictures?", 8000) && row(1) == ""); PumpFor(1200); Ok("faces: nothing before the answer", row(1) == "" && !Directory.Exists(Path.Combine(data, "pictures")));
@@ -312,6 +325,22 @@ namespace PartySoundboard
                 f.CutPicture(photo); cut = All(f).OfType<Cropper>().Single(); cut.View.MoveBy(1e6, 0); cut.Use(); PumpFor(100); byte[] mine = File.ReadAllBytes(Path.Combine(data, "picture.bin")); string my = SoundFormat.Hash(mine);
                 using (var pic = Picture.ToBitmap(mine)) Ok("faces: mine: " + f.StatusText, Hue(pic, 5, 48) == "red" && Hue(pic, 90, 48) == "red" && row(0) == my && f.Page == 2 && Places(f) == before);
                 Ok("faces: Ben hears of it", PumpUntil(() => ben.Net.Friends().Any(x => x.Picture == my), 8000)); ben.Net.Want(Picture.Ref(my), ben.Net.Friends()[0].Id); Ok("faces: and can have it", PumpUntil(() => ben.Has(Picture.Ref(my)) != null, 10000) && ben.Has(Picture.Ref(my)).SequenceEqual(mine));
+
+                // how it looks at every scale: the room, Settings and cutting
+                string big = Path.Combine(data, "big.jpg"); using (var pic = Someone(1500, 1000, Color.DarkSeaGreen, Color.MidnightBlue)) pic.Save(big, System.Drawing.Imaging.ImageFormat.Jpeg);
+                f.CutPicture(big); All(f).OfType<Cropper>().Single().Use(); ben.Net.Play(); PumpFor(500); f.Press(Combo.Tab); PumpFor(300);
+                if (pictures != null) PumpUntil(() => !All(f).Any(c => c is Label && c.Text.StartsWith("Windows can't play")), 8000); // where there is no sound card
+                foreach (float k in Scales)
+                {
+                    f.Rescale(k); string at = (int)Math.Round(k * 100) + "%";
+                    foreach (string what in new[] { "room", "settings", "cutting" })
+                    {
+                        if (what == "cutting") f.CutPicture(big); else f.ShowPage(what == "room" ? 0 : 2);
+                        PumpFor(30); foreach (var t in TooLong(f)) Ok("text fits (faces, " + what + ", " + at + "): " + t, false); foreach (var t in Covered(f)) Ok("faces, " + what + ", " + at + ", " + t, false);
+                        if (pictures != null && k <= 2) SavePage(f, Path.Combine(pictures, "faces " + what + " " + (int)Math.Round(k * 100) + ".png"));
+                    }
+                }
+                f.Rescale(1); f.ShowPage(2); PumpFor(50); Ok("faces: back at 100%", !All(f).OfType<Cropper>().Any() && Places(f) == before);
                 f.SetPicture(null); Ok("faces: removed", row(0) == "" && !File.Exists(Path.Combine(data, "picture.bin")) && PumpUntil(() => ben.Net.Friends().Any(x => x.Picture == ""), 8000));
                 f.LeaveRoom(); f.Close(); PumpFor(50); ben.Net.Dispose(); Ok("faces: the answer is saved", File.ReadAllLines(ini).Contains("pictures=on"));
             }
