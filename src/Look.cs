@@ -463,12 +463,13 @@ namespace PartySoundboard
 
         public const TextFormatFlags OneLine = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
 
-        // the round pictures with a friend's first letter: a dark colour and a light one, the same for the same name everywhere
+        // the round pictures of people: their own picture, or else their first letter with a dark colour and a light one, the same for the same name everywhere
         static readonly int[][] Faces = { new[] { 0x13304D, 0x8CC4FF }, new[] { 0x3D1A33, 0xFF9ED6 }, new[] { 0x173A2A, 0x86E0B0 },
             new[] { 0x4A2A12, 0xFFB37A }, new[] { 0x3F3410, 0xF5D06B }, new[] { 0x2E1F4D, 0xC4A8FF } };
 
-        public static void Face(Graphics g, string name, bool me, RectangleF r, Font f)
+        public static void Face(Graphics g, string name, bool me, RectangleF r, Font f, Portrait picture = null)
         {
+            if (picture != null) { picture.Paint(g, r); return; }
             Color bg, fg;
             if (me) { bg = AccWeak; fg = AccLight; }
             else
@@ -1061,6 +1062,10 @@ namespace PartySoundboard
             }
         }
 
+        Portrait face;
+        /// Your own picture; null for the first letter of your name.
+        public Portrait Face { set { face = value; Invalidate(); } }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             int W, H;
@@ -1075,7 +1080,7 @@ namespace PartySoundboard
                 float h = p.On ? 32 : 12;
                 Look.Fill(g, Look.Head, new RectangleF(-4, Look.At(p).Top + (Look.At(p).Height - h) / 2, 8, h), 4);
             }
-            Look.Face(g, me == "" ? "?" : me, true, new RectangleF(17, H - 44, 30, 30), letter);
+            Look.Face(g, me == "" ? "?" : me, true, new RectangleF(17, H - 44, 30, 30), letter, face);
         }
     }
 
