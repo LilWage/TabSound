@@ -121,10 +121,10 @@ namespace PartySoundboard
             ShowRecording();
 
             // what works, and the folder the copies go to
-            var works = new Card(590, 146, 254, 172, "What works");
+            var works = new Card(590, 146, 254, 176, "What works");
             works.Controls.Add(Look.Para("mp3, wav, ogg, m4a, flac, wma, and the sound of a video like mp4. Up to about two minutes.", 9, 36, 236, 54, 9.75f, Look.Fg));
-            works.Controls.Add(Look.Para("A copy goes into the sounds folder, so the original can be moved or deleted.", 9, 92, 236, 32, 9f, Look.Dim));
-            var folder = Look.Btn("Open the folder", 12, 128, 230, 32, false);
+            works.Controls.Add(Look.Para("A copy goes into the sounds folder, so the original can be moved or deleted.", 9, 90, 236, 32, 9f, Look.Dim));
+            var folder = Look.Btn("Open the folder", 12, 132, 230, 32, false);
             folder.Icon = "folder";
             folder.Click += (s, e) => OpenFolder();
             folder.TabIndex = (Rows + 1) * 4;
@@ -132,10 +132,10 @@ namespace PartySoundboard
             Controls.Add(works);
 
             // friends' sounds that were refused
-            var refused = new Card(590, 328, 254, 144, "Sounds you said No to");
+            var refused = new Card(590, 332, 254, 140, "Sounds you said No to");
             lblRefused = Look.Para("", 9, 36, 236, 56, 9.75f, Look.Fg);
             refused.Controls.Add(lblRefused);
-            btnAgain = Look.Btn("Ask again", 12, 100, 230, 32, false);
+            btnAgain = Look.Btn("Ask again", 12, 96, 230, 32, false);
             btnAgain.AccessibleName = "Ask again about refused ones";
             btnAgain.Click += (s, e) => { if (AskAgain != null) AskAgain(); Say("Friends' sounds you said No to are offered again.", false); CanAskAgain = false; };
             btnAgain.TabIndex = (Rows + 1) * 4 + 1;

@@ -876,13 +876,28 @@ namespace PartySoundboard
             Box.Font = Look.Sized(letters);
             Box.Width = Width - 2 * Look.Px(12);
             Box.Location = new Point(Look.Px(12), (Height - Box.Height) / 2);
+            if (hint != null) hint.Bounds = new Rectangle(Box.Left + Look.Px(2), Box.Top, Box.Width - Look.Px(2), Box.Height); // the cursor stays in sight
         }
 
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        static extern IntPtr SendMessageW(IntPtr h, int msg, IntPtr w, string l);
-
+        Label hint;
         /// Grey words that show while the box is empty.
-        public string Hint { set { Box.HandleCreated += (s, e) => SendMessageW(Box.Handle, 0x1501, (IntPtr)1, value); } }
+        public string Hint
+        {
+            set
+            {
+                hint = Look.Line(0, 0, 10, 10, 9.75f, Look.Dim);
+                hint.Text = value;
+                hint.TextAlign = ContentAlignment.MiddleLeft;
+                hint.BackColor = Look.Bg;
+                hint.MouseDown += (s, e) => Box.Focus();
+                hint.MouseEnter += (s, e) => Hover(true);
+                hint.MouseLeave += (s, e) => Hover(false);
+                Box.TextChanged += (s, e) => hint.Visible = Box.Text == "";
+                Controls.Add(hint);
+                hint.BringToFront();
+                Suit();
+            }
+        }
 
         void Hover(bool on) { if (over != on) { over = on; Invalidate(); } }
 
