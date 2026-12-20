@@ -34,6 +34,59 @@ namespace PartySoundboard
             return m.ToArray();
         }
 
+        /// Recording, as far as it goes without a microphone.
+        static void RecordChecks()
+        {
+            const int R = Recorder.Rate; var rnd = new Random(3);
+            Func<double, int, short[]> tone = (loud, ms) => Enumerable.Range(0, R / 1000 * ms).Select(i => (short)(loud * Math.Sin(2 * Math.PI * 441 * i / R))).ToArray();
+            Func<int, short[]> hush = ms => Enumerable.Range(0, R / 1000 * ms).Select(_ => (short)rnd.Next(-40, 41)).ToArray();
+            foreach (var q in new[] { new short[0], new short[7], new short[R], hush(2000) }) Ok("nothing to hear in " + q.Length, Recorder.Trim(q).Length == 0);
+            var cut = Recorder.Trim(hush(1500).Concat(tone(8000, 500)).Concat(hush(1200)).ToArray()); double took = cut.Length * 1000.0 / R;
+            Ok("the quiet at both ends goes: " + took + " ms", took >= 740 && took <= 770 && cut.Max() > 7900); Ok("without a click", cut[0] == 0 && cut[cut.Length - 1] == 0);
+            var whole = tone(8000, 1000); Ok("all sound: stays whole", Recorder.Trim(whole).Length == whole.Length);
+            var pause = tone(8000, 300).Concat(hush(900)).Concat(tone(1000, 300)).ToArray(); Ok("a pause and a quieter end stay", Recorder.Trim(pause).Length == pause.Length);
+            Ok("a quiet microphone works too", Recorder.Trim(tone(300, 500)).Length > 0);
+
+            // the grey words in the box for its name: the middle of the box, with and without them. In an open window: elsewhere
+            // Windows may leave out what is typed
+            Func<string, string, int[]> inside = (hint, typed) =>
+            {
+                using (var open = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, ClientSize = new Size(230, 32) }) using (var q = new Field(0, 0, 230, 32) { Hint = hint }) using (var pic = new Bitmap(230, 32, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+                {
+                    open.Controls.Add(q); open.Show(); q.Box.Text = typed; PumpFor(30); q.DrawToBitmap(pic, new Rectangle(0, 0, 230, 32)); return Enumerable.Range(0, 200 * 20).Select(i => pic.GetPixel(15 + i % 200, 6 + i / 200).ToArgb()).ToArray();
+                }
+            };
+            int black = Look.Bg.ToArgb(), grey = inside("Name it", "").Count(x => x != black); Ok("the hint shows while nothing is typed: " + grey, grey > 30 && inside("", "").All(x => x == black));
+            int[] with = inside("Name it", "horn"), without = inside("", "horn"); int lit = without.Count(x => x != black), other = with.Zip(without, (x, y) => x != y).Count(x => x);
+            Ok("and goes when something is: " + lit + " lit, " + other + " differ", lit > 30 && other == 0);
+            // how loud it is, at every scale: a tenth of the loudest is 20 dB less, so three fifths of the bar
+            foreach (float k in Scales) using (var p = new Panel { Size = new Size(230, 4) }) using (var m = new Meter(0, 0, 230) { BackColor = Look.Card })
+            {
+                p.Controls.Add(m); Look.Rescale(p, k);
+                using (var pic = new Bitmap(m.Width, m.Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+                {
+                    Func<double, int> full = v => { m.Level = 0; m.Level = v; m.DrawToBitmap(pic, new Rectangle(Point.Empty, pic.Size)); return Enumerable.Range(0, 100).Count(i => !Near(pic.GetPixel(i * (pic.Width - 1) / 99, pic.Height / 2), Look.Box)); };
+                    int none = full(0), some = full(.1), most = full(1); Ok("loudness at " + k + ": " + none + " " + some + " " + most, pic.Width == Look.Px(230) && none <= 4 && Math.Abs(some - 60) <= 4 && most == 100);
+                }
+            }
+            Look.Rescale(new Panel(), 1);
+
+            string dir = Temp("record"); var lib = new Library(Path.Combine(dir, "sounds")); Func<short[], Pcm> pcm = s => new Pcm { Rate = R, Channels = 1, Samples = s };
+            var a = lib.AddRecorded(pcm(whole), ""); var b = lib.AddRecorded(pcm(cut), "  "); var c = lib.AddRecorded(pcm(pause), "Air: horn?");
+            Ok("names: " + a.Ref.Title + ", " + b.Ref.Title + ", " + c.Ref.Title, a.Ref.Title == "recording 1" && b.Ref.Title == "recording 2" && c.Ref.Title == "Air horn");
+            Ok("a wav friends can have", a.Ref.Ext == "wav" && File.ReadAllBytes(a.Path).Length == 44 + whole.Length * 2 && SoundRef.Parse(a.Ref.Pack()) != null);
+            var far = lib.AddRecorded(pcm(tone(8000, 8000)), "long"); Ok("a long one: " + far.Ref.Ext + " " + far.Ref.Size, far.Ref.Size <= SoundFormat.MaxSize && (far.Ref.Ext == "mp3" || !Converter.HasWindowsDecoders));
+            Directory.Delete(dir, true);
+
+            using (var rec = new Recorder())
+            {
+                Ok("nothing before the start", !rec.On && rec.Stop().Length == 0); rec.Take();
+                string why = rec.Start(); if (why != null) Console.WriteLine("  " + why);
+                if (why == null) { Thread.Sleep(400); rec.Take(); Ok("records", rec.On && rec.Seconds > .1 && rec.Stop().Length > R / 10 && !rec.On); }
+                else Ok("says why it can't record", why.Length > 20 && !rec.On && rec.Stop().Length == 0);
+            }
+        }
+
         static void KeyChecks()
         {
             foreach (var c in new[] { new Combo(1, 0x31), new Combo(2, 0x70), new Combo(4, 0x47), new Combo(7, 0x65), new Combo(0, 0x74), new Combo(0, 0x61), new Combo(2, 0x46) })

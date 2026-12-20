@@ -534,6 +534,12 @@ namespace PartySoundboard
                     case "folder":
                         g.DrawPolygon(p, new[] { new PointF(3, 6), new PointF(9.5f, 6), new PointF(11.5f, 8), new PointF(21, 8), new PointF(21, 19), new PointF(3, 19) });
                         break;
+                    case "dot":
+                        g.FillEllipse(b, 5, 5, 14, 14);
+                        break;
+                    case "square":
+                        using (var r = Round(new RectangleF(5.5f, 5.5f, 13, 13), 2)) g.FillPath(b, r);
+                        break;
                     case "check":
                         g.DrawLines(p, new[] { new PointF(5, 12.5f), new PointF(9.5f, 17), new PointF(19, 7) });
                         break;
@@ -836,6 +842,31 @@ namespace PartySoundboard
         }
     }
 
+    /// A text box that can show grey words while it is empty. (Windows' own way needs its newer look to be switched on, and
+    /// draws them with other letters than the rest of the app.)
+    public class HintBox : TextBox
+    {
+        static readonly Font letters = Look.Body(9.75f);
+        string hint = "";
+        public string Hint { set { hint = value ?? ""; Invalidate(); } }
+
+        protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); if (hint != "") Invalidate(); }
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            bool print = m.Msg == 0x318; // WM_PRINTCLIENT: into a picture; 0xF is WM_PAINT
+            if ((!print && m.Msg != 0xF) || hint == "" || TextLength > 0) return;
+            using (var g = print ? Graphics.FromHdc(m.WParam) : CreateGraphics())
+            using (var e = new PaintEventArgs(g, ClientRectangle))
+            {
+                int W, H;
+                Look.Start(e, this, out W, out H);
+                Look.Draw(g, hint, letters, new Rectangle(2, 0, W - 2, H), Look.Dim, Look.OneLine); // beside the cursor
+            }
+        }
+    }
+
     /// A text box in a round black frame. The frame turns to the accent colour while one types in it.
     public class Field : Control
     {
@@ -851,7 +882,7 @@ namespace PartySoundboard
             Location = new Point(x, y);
             Size = new Size(w, h);
             Cursor = Cursors.IBeam;
-            Box = new TextBox { BorderStyle = BorderStyle.None, BackColor = Look.Bg, ForeColor = Look.Head };
+            Box = new HintBox { BorderStyle = BorderStyle.None, BackColor = Look.Bg, ForeColor = Look.Head };
             Look.Smooth(Box);
             Suit();
             Box.GotFocus += (s, e) => Invalidate();
@@ -871,6 +902,9 @@ namespace PartySoundboard
             Box.Width = Width - 2 * Look.Px(12);
             Box.Location = new Point(Look.Px(12), (Height - Box.Height) / 2);
         }
+
+        /// Grey words that show while the box is empty.
+        public string Hint { set { ((HintBox)Box).Hint = value; } }
 
         void Hover(bool on) { if (over != on) { over = on; Invalidate(); } }
 

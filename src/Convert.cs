@@ -83,7 +83,7 @@ namespace PartySoundboard
     public static class Converter
     {
         public const int MaxSeconds = 600; // what is worth decoding at all
-        const int WavUpTo = 500 * 1024;    // longer ones become mp3
+        public const int WavUpTo = 500 * 1024; // longer ones become mp3
         const int Mp3Rate = 16000;         // bytes per second: 128 kbit/s
 
         /// What Windows' file dialog offers.
