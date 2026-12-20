@@ -47,10 +47,16 @@ namespace PartySoundboard
             var pause = tone(8000, 300).Concat(hush(900)).Concat(tone(1000, 300)).ToArray(); Ok("a pause and a quieter end stay", Recorder.Trim(pause).Length == pause.Length);
             Ok("a quiet microphone works too", Recorder.Trim(tone(300, 500)).Length > 0);
 
-            using (var q = new Field(0, 0, 230, 32) { Hint = "Name it" })
+            // the grey words in the box for its name: the middle of the box, with and without them
+            Func<string, string, int[]> inside = (hint, typed) =>
             {
-                var l = q.Controls.OfType<Label>().Single(); bool empty = l.Visible; q.Box.Text = "horn"; bool typed = l.Visible; q.Box.Text = ""; Ok("the hint shows while nothing is typed", empty && !typed && l.Visible && l.Left > q.Box.Left);
-            }
+                using (var q = new Field(0, 0, 230, 32) { Hint = hint }) using (var pic = new Bitmap(230, 32, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+                {
+                    q.Box.Text = typed; q.DrawToBitmap(pic, new Rectangle(0, 0, 230, 32)); return Enumerable.Range(0, 200 * 20).Select(i => pic.GetPixel(15 + i % 200, 6 + i / 200).ToArgb()).ToArray();
+                }
+            };
+            int black = Look.Bg.ToArgb(), grey = inside("Name it", "").Count(x => x != black); Ok("the hint shows while nothing is typed: " + grey, grey > 30 && inside("", "").All(x => x == black));
+            Ok("and goes when something is", inside("", "horn").Any(x => x != black) && inside("Name it", "horn").SequenceEqual(inside("", "horn")));
             // how loud it is, at every scale: a tenth of the loudest is 20 dB less, so three fifths of the bar
             foreach (float k in Scales) using (var p = new Panel { Size = new Size(230, 4) }) using (var m = new Meter(0, 0, 230) { BackColor = Look.Card })
             {
