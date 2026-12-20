@@ -29,7 +29,8 @@ A small Windows app: one file, no installer, no account. (It used to be called T
   delay), how many times everyone has pressed a key since opening PartySoundboard, and what was played lately.
 - Turn on **Closing hides it in the tray** in Settings to keep it going without the window. Click its icon next to the
   clock to open it again; right-click it to quit.
-- Settings also has six colour pairs, from Blurple to Mono. The window is black, for OLED screens too.
+- Settings also has six colour pairs, from Blurple to Mono. The window is black, for OLED screens too, and as
+  large as the scale that Windows is set to, with text as sharp at 150% as at 100%.
 - If it does nothing in a game that runs as administrator, start PartySoundboard as administrator too.
 
 ### Your sounds
@@ -107,7 +108,8 @@ Double-click [`src/build.bat`](src/build.bat). It uses the C# compiler that come
 to be installed. The result is `src/PartySoundboard.exe`.
 
 `src/test.bat` builds and runs the checks. They stay on your PC; `test.bat online` also tries the real relay and
-GitHub.
+GitHub, and `test.bat pictures` saves how the window looks at every scale. `PartySoundboard.exe --scale 1.5` opens it at
+150%, whatever Windows is set to.
 
 On GitHub, the version comes from the release's tag (like `v2.0`); otherwise from `src/version.txt`.
 
@@ -115,7 +117,7 @@ On GitHub, the version comes from the release's tag (like `v2.0`); otherwise fro
 | --- | --- |
 | `MainWindow.cs` | the window with its pages, the settings, the start |
 | `SoundsWindow.cs` | the Sounds page |
-| `Look.cs` | the colours and colour pairs, the dark window frame, and the buttons, switches, cards and fields it draws |
+| `Look.cs` | the size of everything, the text, the colours and colour pairs, the dark window frame, and the buttons, switches, cards and fields it draws |
 | `Dashboard.cs` | the numbers, recent plays and pictures of the Room page |
 | `Keys.cs` | noticing the keys |
 | `Sounds.cs` | sound files and playing them |

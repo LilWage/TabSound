@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Text;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -299,6 +300,204 @@ namespace PartySoundboard
             Directory.Delete(dir, true);
         }
 
+        [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+        [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+        [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr o);
+        [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr o);
+        [DllImport("gdi32.dll", CharSet = CharSet.Unicode)] static extern int GetTextFaceW(IntPtr dc, int n, StringBuilder name);
+
+        /// White letters on black: the pixels that came out grey, white and coloured, and how far apart the colours of one are at most.
+        static int[] Edges(System.Drawing.Imaging.PixelFormat kind, Action<Bitmap> draw)
+        {
+            var n = new int[4];
+            using (var pic = new Bitmap(300, 30, kind))
+            {
+                draw(pic);
+                for (int y = 0; y < 30; y++) for (int x = 0; x < 300; x++)
+                {
+                    Color c = pic.GetPixel(x, y); int apart = Math.Max(c.R, Math.Max(c.G, c.B)) - Math.Min(c.R, Math.Min(c.G, c.B));
+                    if (apart > 0) { n[2]++; n[3] = Math.Max(n[3], apart); } else if (c.R == 255) n[1]++; else if (c.R > 0) n[0]++;
+                }
+            }
+            return n;
+        }
+
+        static string Count(int[] n) { return n[0] + " grey, " + n[1] + " white, " + n[2] + " coloured" + (n[2] > 0 ? " by up to " + n[3] : ""); }
+        static void Grey(string what, int[] n) { Ok(what + " is smooth: " + Count(n), n[0] > 100 && n[0] + n[1] > 300 && n[2] == 0); }
+
+        /// Segoe UI is what Windows draws, smooth, without coloured edges and with the letters' own widths.
+        static void FontChecks()
+        {
+            foreach (bool bold in new[] { false, true })
+            {
+                var f = bold ? Look.Bold(9.75f) : Look.Body(9.75f); string name = f.Name; Ok("font: " + name, name == (bold ? "Segoe UI Semibold" : "Segoe UI"));
+                IntPtr dc = CreateCompatibleDC(IntPtr.Zero), h = f.ToHfont(), old = SelectObject(dc, h);
+                var face = new StringBuilder(64); GetTextFaceW(dc, 64, face); Ok("Windows draws with it: " + face, face.ToString() == name);
+                SelectObject(dc, old); DeleteObject(h); DeleteDC(dc);
+
+                // drawn into a buffer and copied from there, as in the window; a label and a text box draw themselves. (On a
+                // picture with transparency, Windows mixes the edges with an almost black of its own: up to 2 of 255 apart.)
+                var rgb = System.Drawing.Imaging.PixelFormat.Format24bppRgb; var all = new Rectangle(0, 0, 300, 30); const string say = "Everyone hears it, 123";
+                Action<Bitmap, TextRenderingHint?> buffered = (pic, hint) =>
+                {
+                    using (var g = Graphics.FromImage(pic))
+                    using (var b = BufferedGraphicsManager.Current.Allocate(g, all))
+                    {
+                        b.Graphics.Clear(Color.Black);
+                        if (hint == null) Look.Draw(b.Graphics, say, f, all, Color.White, Look.OneLine);
+                        else { b.Graphics.TextRenderingHint = hint.Value; TextRenderer.DrawText(b.Graphics, say, f, all, Color.White, Look.OneLine); }
+                        b.Render(g);
+                    }
+                };
+                Grey(name, Edges(rgb, pic => buffered(pic, null)));
+                // 40 times l, as wide as the font says (126 or 136 pixels) and not 40 times a whole pixel
+                int wide; using (var pic = new Bitmap(1, 1)) using (var g = Graphics.FromImage(pic)) wide = Look.Width(g, new string('l', 40), f); Ok(name + ": letters keep their width: " + wide, Math.Abs(wide - (bold ? 136 : 126)) <= 1);
+                using (var l = new Words { AutoSize = false, Size = all.Size, BackColor = Color.Black, ForeColor = Color.White, Font = f, Text = say }) Grey(name + " in a label", Edges(rgb, pic => l.DrawToBitmap(pic, all)));
+                using (var w = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(-2000, -2000, 320, 80) }) // only drawn in a window that is open
+                using (var box = new TextBox { BorderStyle = BorderStyle.None, Width = 300, BackColor = Color.Black, ForeColor = Color.White, Font = f, Text = say, TabIndex = 1 })
+                {
+                    Look.Smooth(box); w.Controls.Add(new Button { Top = 40, TabIndex = 0 }); w.Controls.Add(box); w.Show(); Application.DoEvents(); Grey(name + " in a text box", Edges(rgb, pic => box.DrawToBitmap(pic, new Rectangle(0, 0, box.Width, box.Height))));
+                }
+                Console.WriteLine("  " + name + " with ClearType: " + Count(Edges(rgb, pic => buffered(pic, TextRenderingHint.ClearTypeGridFit))));
+                // names in letters that Windows takes from other fonts
+                foreach (string other in new[] { "\u062D\u0645\u0632\u0629", "\u65E5\u672C\u8A9E" })
+                {
+                    var n = Edges(rgb, pic => { using (var g = Graphics.FromImage(pic)) { g.Clear(Color.Black); Look.Draw(g, other, f, all, Color.White, Look.OneLine); } }); Ok("other letters: " + other + ": " + Count(n), n[0] + n[1] > 30);
+                }
+            }
+        }
+
+        /// The whole window: every text fits where it is.
+        static void FittingChecks()
+        {
+            string data = Temp("fonts"); Environment.SetEnvironmentVariable("PARTYSOUNDBOARD_DATA", data);
+            try
+            {
+                File.WriteAllText(Path.Combine(data, "PartySoundboard.ini"), "name=Ann\r\nvolume=0");
+                var f = new MainForm(new[] { "--local" }); f.Show(); PumpFor(200);
+                foreach (bool room in new[] { false, true })
+                {
+                    if (room) f.JoinRoom(new Room(Room.NewCode()));
+                    for (int i = 0; i < 3; i++) { f.ShowPage(i); PumpFor(60); foreach (var t in TooLong(f)) Ok("text fits (page " + i + "): " + t, false); }
+                }
+                f.LeaveRoom(); f.Close(); PumpFor(50);
+            }
+            catch (Exception ex) { Ok("the whole window: " + ex, false); }
+            finally { Environment.SetEnvironmentVariable("PARTYSOUNDBOARD_DATA", null); }
+        }
+
+        // ---- every scale that Windows offers
+
+        static readonly float[] Scales = { 1, 1.25f, 1.5f, 1.75f, 2, 2.25f, 3, 1.37f };
+
+        /// What is outside its box, or covers something else there. (A pixel is allowed: places and sizes are rounded. Labels
+        /// have an empty edge.)
+        static IEnumerable<string> Covered(Form f)
+        {
+            foreach (var box in All(f).Where(h => h.Controls.Count > 1 && !(h is Field) && WillShow(h)))
+            {
+                var kids = box.Controls.Cast<Control>().Where(c => SetToShow(c) && c.GetType() != typeof(Panel) && !(c is Label && c.Text == "")).ToArray(); int low = (int)Math.Ceiling(Look.Scale);
+                // Windows keeps a window no larger than the screen, also one inside another: there, as large as it should be
+                var inside = new Rectangle(Point.Empty, box == f ? new Size(Look.Px(940), Look.Px(548)) : box is Form ? Look.Px(Look.At(box)).Size : box.ClientSize);
+                for (int i = 0; i < kids.Length; i++)
+                {
+                    var r = Rectangle.Inflate(kids[i].Bounds, -1, -low); if (!inside.Contains(r)) yield return "outside: " + kids[i].GetType().Name + " " + kids[i].Text + " " + kids[i].Bounds + " in " + inside.Size;
+                    for (int k = i + 1; k < kids.Length; k++) if (r.IntersectsWith(Rectangle.Inflate(kids[k].Bounds, -1, -low))) yield return "overlap: " + kids[i].Text + " " + kids[i].Bounds + " / " + kids[k].Text + " " + kids[k].Bounds;
+                }
+            }
+        }
+
+        /// The page that is open, as large as it is, also if this PC's screen is smaller.
+        static void SavePage(Form f, string file)
+        {
+            using (var pic = new Bitmap(Look.Px(940), Look.Px(548), System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+            {
+                using (var g = Graphics.FromImage(pic)) g.Clear(Look.Bg);
+                foreach (var c in f.Controls.Cast<Control>().Reverse().Where(c => c.Visible)) c.DrawToBitmap(pic, c.Bounds);
+                // the Sounds page is a window of its own, which Windows keeps no larger than the screen
+                foreach (var w in All(f).OfType<Form>().Where(Shown)) foreach (var c in w.Controls.Cast<Control>().Reverse().Where(c => c.Visible)) c.DrawToBitmap(pic, f.RectangleToClient(w.RectangleToScreen(c.Bounds)));
+                pic.Save(file);
+            }
+        }
+
+        static bool Near(Color a, Color b) { return Math.Abs(a.R - b.R) < 3 && Math.Abs(a.G - b.G) < 3 && Math.Abs(a.B - b.B) < 3; }
+
+        static void ScaleChecks(string pictures)
+        {
+            // lines are whole pixels of one colour, not a blur over two
+            foreach (float k in Scales)
+                using (var p = new Panel { Size = new Size(200, 100) })
+                {
+                    var card = new Card(0, 0, 200, 100, "") { Outlined = true }; card.Rule(51); var field = new Field(0, 0, 200, 37); p.Controls.Add(card); p.Controls.Add(field); Look.Rescale(p, k);
+                    Ok("size at " + k, card.Width == (int)Math.Round(200 * k) && field.Box.Left == (int)Math.Round(12 * k) && Math.Abs(field.Box.Top * 2 + field.Box.Height - field.Height) <= 1 && Look.At(card) == new Rectangle(0, 0, 200, 100));
+                    foreach (var t in new[] { Tuple.Create((Control)card, new[] { Look.Sec, Look.Card, Look.Edge, Look.Card, Look.Sec }), Tuple.Create((Control)field, new[] { Look.Stroke, Look.Bg, Look.Stroke }) })
+                        using (var pic = new Bitmap(t.Item1.Width, t.Item1.Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+                        {
+                            t.Item1.DrawToBitmap(pic, new Rectangle(Point.Empty, pic.Size)); var down = new List<Color>(); int thick = 0; // down its middle
+                            for (int y = 0; y < pic.Height; y++) { Color c = pic.GetPixel(pic.Width * 3 / 4, y); if (down.Count == 0 || !Near(c, down[down.Count - 1])) down.Add(c); if (down.Count == 1) thick++; }
+                            Ok("sharp lines at " + k + ", " + t.Item1.GetType().Name + ": " + string.Join(" ", down), down.Count == t.Item2.Length && down.Zip(t.Item2, Near).All(x => x) && thick == Math.Max(1, (int)Math.Round(k - .3f)));
+                        }
+                    // the letters stand on whole pixels, wherever the label is: an H is as bright at its ends as in between
+                    foreach (var font in new[] { Look.Body(9f), Look.Body(9.75f), Look.Bold(9.75f), Look.Bold(10.5f) }) foreach (int high in new[] { 20, 21, 22, 23 })
+                        using (var l = new Words { AutoSize = false, Size = new Size(Look.Px(60), Look.Px(high)), BackColor = Color.Black, ForeColor = Color.White, Font = font, Text = "HHHH", TextAlign = ContentAlignment.MiddleLeft })
+                        using (var pic = new Bitmap(l.Width, l.Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+                        {
+                            l.DrawToBitmap(pic, new Rectangle(Point.Empty, pic.Size)); var rows = Enumerable.Range(0, pic.Height).Select(y => Enumerable.Range(0, pic.Width).Sum(x => (int)pic.GetPixel(x, y).R)).SkipWhile(n => n == 0).TakeWhile(n => n > 0).ToArray();
+                            Ok("sharp letters at " + k + ", " + font.Name + " " + font.Size + " in " + high + ": " + string.Join(" ", rows), rows.Length > 6 && rows[0] == rows[1] && rows[rows.Length - 1] == rows[rows.Length - 2]);
+                        }
+                    Look.Rescale(p, 1);
+                }
+
+            string data = Temp("scales"); Environment.SetEnvironmentVariable("PARTYSOUNDBOARD_DATA", data);
+            try
+            {
+                File.WriteAllText(Path.Combine(data, "PartySoundboard.ini"), "name=Ann\r\nvolume=0"); const string code = "K7Q2-M9XD-4PTW";
+                var f = new MainForm(new[] { "--local" }); f.Show(); PumpFor(200); string first = Places(f), before = null;
+                Action<string> look = what =>
+                {
+                    foreach (float k in Scales)
+                    {
+                        f.Rescale(k); string at = (int)Math.Round(k * 100) + "%, " + what;
+                        for (int i = 0; i < 3; i++)
+                        {
+                            f.ShowPage(i); PumpFor(30); foreach (var t in TooLong(f)) Ok("text fits (" + at + ", page " + i + "): " + t, false); foreach (var t in Covered(f)) Ok(at + ", page " + i + ", " + t, false);
+                            if (pictures != null && (i == 0 || what == "room") && k <= 2) SavePage(f, Path.Combine(pictures, (what == "room" ? new[] { "room", "sounds", "settings" }[i] : "start") + " " + (int)Math.Round(k * 100) + ".png"));
+                        }
+                    }
+                    f.Rescale(1); f.ShowPage(0);
+                };
+                look("start"); Ok("back at 100%, everything is where it was", Places(f) == first);
+                f.JoinRoom(new Room(code)); var ben = new Giver("Ben", "memory", false); var chris = new Giver("Chris", "memory", true); ben.Net.Join(new Room(code)); chris.Net.Join(new Room(code));
+                Ok("friends for the pictures", PumpUntil(() => f.List.Rows.Length == 3 && f.List.Rows.Any(r => r[1].StartsWith("direct")), 10000)); chris.Net.SetMine(new[] { chris.Add("drum roll", Tone(1234, 2000)) });
+                ben.Net.Play(); PumpFor(500); f.Press(Combo.Tab); Ok("a question for the pictures: " + f.OfferText, PumpUntil(() => f.OfferText.StartsWith("Chris: drum roll"), 10000)); PumpFor(300); before = Places(f);
+                if (pictures != null) PumpUntil(() => !All(f).Any(c => c is Label && c.Text.StartsWith("Windows can't play")), 8000); // where there is no sound card
+                look("room"); Ok("back at 100% in a room", Places(f) == before);
+                // what Windows sends when the window comes to another screen, and back
+                var to = Marshal.AllocHGlobal(16); Marshal.Copy(new[] { 30, 40, 970, 630 }, 0, to, 4);
+                SendMessageW(f.Handle, 0x2E0, (IntPtr)(144 | 144 << 16), to); float there = Look.Scale; var place = f.Location; SendMessageW(f.Handle, 0x2E0, (IntPtr)(96 | 96 << 16), to); Marshal.FreeHGlobal(to);
+                Ok("another screen: " + there + " at " + place, there >= 1 && there <= 1.5f && place == new Point(30, 40) && Look.Scale == 1 && Places(f) == before);
+                f.LeaveRoom(); f.Close(); PumpFor(50); ben.Net.Dispose(); chris.Net.Dispose();
+                var g = new MainForm(new[] { "--local", "--scale", "1.5" }); g.Show(); PumpFor(100); Ok("--scale", Look.Scale == 1.5f && Look.At(g.List.Parent) == new Rectangle(16, 132, 565, 214) && g.List.Parent.Bounds == new Rectangle(24, 198, 848, 321)); g.Rescale(1); g.Close(); PumpFor(50);
+            }
+            catch (Exception ex) { Ok("the window at every scale: " + ex, false); }
+            finally { Environment.SetEnvironmentVariable("PARTYSOUNDBOARD_DATA", null); Look.Rescale(new Panel(), 1); }
+        }
+
+        [DllImport("shcore.dll")] static extern int GetProcessDpiAwareness(IntPtr process, out int how);
+
+        /// The program itself, as built: Windows leaves its window alone instead of enlarging a picture of it.
+        static void ProgramChecks(string pictures)
+        {
+            string exe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "PartySoundboard.exe"), data = Temp("program"), pic = Path.Combine(data, "window.png"); if (!File.Exists(exe)) { Console.WriteLine("  (PartySoundboard.exe isn't built: not checked)"); return; }
+            Environment.SetEnvironmentVariable("PARTYSOUNDBOARD_DATA", data);
+            try
+            {
+                var p = System.Diagnostics.Process.Start(exe, "--local --allow-second --screenshot \"" + pic + "\""); int how = -1; Wait(() => { try { return p.HasExited || (GetProcessDpiAwareness(p.Handle, out how) == 0 && how > 0); } catch (DllNotFoundException) { how = 2; return true; } }, 5000);
+                Ok("draws at the scale of its screen itself: " + how, how == 2); Ok("takes its picture", p.WaitForExit(20000) && File.Exists(pic)); if (!p.HasExited) p.Kill(); if (pictures != null && File.Exists(pic)) File.Copy(pic, Path.Combine(pictures, "program.png"), true);
+            }
+            finally { Environment.SetEnvironmentVariable("PARTYSOUNDBOARD_DATA", null); }
+        }
+
         /// What a review of v2.0 found.
         static void ReviewChecks()
         {
@@ -397,7 +596,7 @@ namespace PartySoundboard
 
         static void Fits(string text)
         {
-            using (var small = new Font("Segoe UI", 9.75f)) { int w = TextRenderer.MeasureText(text, small, Size.Empty, TextFormatFlags.NoPrefix).Width; Ok("fits (" + w + "): " + text, w <= 440); }
+            using (var small = Look.Body(9.75f)) { int w = TextRenderer.MeasureText(text, small, Size.Empty, TextFormatFlags.NoPrefix).Width; Ok("fits (" + w + "): " + text, w <= 440); }
         }
 
         static IEnumerable<string> TooLong(Form f)
@@ -407,9 +606,9 @@ namespace PartySoundboard
                 var l = c as Label; var b = c as Button; var r = b as RoundButton;
                 if (!Shown(c) || c.Text == "" || (l != null && (l.AutoSize || l.AutoEllipsis)) || (b != null && b.AutoEllipsis) || (l == null && b == null) || c is RailButton) continue;
                 if (r != null && (r.Kind == RoundButton.Kinds.Play || r.Kind == RoundButton.Kinds.Clear || r.Kind == RoundButton.Kinds.Reset)) continue; // only a symbol
-                bool lines = l != null && l.Height >= 2 * l.Font.Height;
-                var size = TextRenderer.MeasureText(c.Text, c.Font, lines ? new Size(c.Width, 0) : Size.Empty, TextFormatFlags.NoPrefix | (lines ? TextFormatFlags.WordBreak : 0));
-                if (size.Width + (r != null && r.Icon != null ? 21 : 0) > c.Width - (b != null ? 16 : 0) || size.Height > c.Height + 2) yield return c.Text + " (" + size + " in " + c.Size + ")";
+                var font = c.Font; int pitch = Look.Pitch(font), room = Look.Units(c.Width) - (l != null ? 2 * Look.Inset(font) : r != null && r.Icon != null ? 16 + 21 : 16);
+                var lines = Look.Wrap(c.Text, font, room, l != null && Look.Units(l.Height) >= 2 * pitch ? 99 : 1); int w; using (var g = c.CreateGraphics()) w = lines.Max(x => Look.Width(g, x, font));
+                if (w > room || lines.Count * pitch > Look.Units(c.Height) + 2) yield return c.Text + " (" + w + " by " + lines.Count * pitch + " in " + room + " by " + c.Height + ")";
             }
         }
 

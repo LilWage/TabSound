@@ -60,8 +60,9 @@ namespace PartySoundboard
             AllowDrop = true;
 
             card = new Card(0, 0, 580, 472, "Your keys") { AccessibleName = "Your keys" };
-            card.Controls.Add(Look.Text("Key", 12, 36, 9f, Look.Dim, false));
-            card.Controls.Add(Look.Text("Sound", 176, 36, 9f, Look.Dim, false));
+            // a label's text begins 3 after the label itself
+            card.Controls.Add(Look.Text("Key", 9, 36, 9f, Look.Dim, false));
+            card.Controls.Add(Look.Text("Sound", 175, 36, 9f, Look.Dim, false));
             for (int n = 0; n <= Rows; n++)
             {
                 int i = n, y = RowTop + (i == TabRow ? 0 : i + 1) * RowStep;
@@ -88,14 +89,14 @@ namespace PartySoundboard
                 foreach (var b in new[] { btnKey[i], btnSound[i], btnPlay[i], btnClear[i] }) { b.TabIndex = seen + col++; card.Controls.Add(b); }
             }
             card.Rule(RowTop + (Rows + 1) * RowStep - 3);
-            lblStatus = Look.Line(12, 440, 556, 20, 9.75f, Look.Dim);
+            lblStatus = Look.Line(9, 440, 562, 20, 9.75f, Look.Dim);
             card.Controls.Add(lblStatus);
             Controls.Add(card);
 
             // what works, and the folder the copies go to
             var works = new Card(590, 0, 254, 206, "What works");
-            works.Controls.Add(Look.Para("mp3, wav, ogg, m4a, flac, wma, and the sound of a video like mp4. Up to about two minutes.", 12, 36, 230, 58, 9.75f, Look.Fg));
-            works.Controls.Add(Look.Para("A copy goes into the sounds folder, so the original can be moved or deleted.", 12, 98, 230, 52, 9f, Look.Dim));
+            works.Controls.Add(Look.Para("mp3, wav, ogg, m4a, flac, wma, and the sound of a video like mp4. Up to about two minutes.", 9, 36, 236, 58, 9.75f, Look.Fg));
+            works.Controls.Add(Look.Para("A copy goes into the sounds folder, so the original can be moved or deleted.", 9, 98, 236, 52, 9f, Look.Dim));
             var folder = Look.Btn("Open the folder", 12, 162, 230, 32, false);
             folder.Icon = "folder";
             folder.Click += (s, e) => OpenFolder();
@@ -105,7 +106,7 @@ namespace PartySoundboard
 
             // friends' sounds that were refused
             var refused = new Card(590, 216, 254, 256, "Sounds you said No to");
-            lblRefused = Look.Para("", 12, 36, 230, 80, 9.75f, Look.Fg);
+            lblRefused = Look.Para("", 9, 36, 236, 80, 9.75f, Look.Fg);
             refused.Controls.Add(lblRefused);
             btnAgain = Look.Btn("Ask again", 12, 212, 230, 32, false);
             btnAgain.AccessibleName = "Ask again about refused ones";
@@ -129,6 +130,7 @@ namespace PartySoundboard
 
         int RowAt(int y)
         {
+            y = Look.Units(y);
             int i = (y - RowTop) / RowStep;
             return y < RowTop || i > Rows ? -1 : i == 0 ? TabRow : i - 1;
         }
