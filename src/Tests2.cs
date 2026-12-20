@@ -246,6 +246,14 @@ namespace PartySoundboard
                 v.Zoom = 99; Ok("cut: four times as close " + v.Part, v.Zoom == 4 && v.Part.Width == 25); v.MoveBy(-1e6, -1e6); v.Zoom = 0; Ok("cut: never outside the photo " + v.Part, v.Zoom == 1 && v.Part == new RectangleF(100, 0, 100, 100));
             }
 
+            // what is outside the circle isn't sent: here everything there is red
+            using (var photo = new Bitmap(100, 100)) using (var g = Graphics.FromImage(photo))
+            {
+                g.Clear(Color.Red); g.FillEllipse(Brushes.Blue, -2, -2, 104, 104); Func<Bitmap, string> corners = x => string.Join(" ", new[] { Hue(x, 0, 0), Hue(x, 95, 0), Hue(x, 0, 95), Hue(x, 95, 95), Hue(x, 48, 48) });
+                using (var all = Picture.Draw(photo, new RectangleF(0, 0, 100, 100), 96, 96)) Ok("the photo's corners: " + corners(all), corners(all) == "red red red red blue");
+                using (var v = new CropView(photo, 0, 0, 300)) using (var sent = Picture.ToBitmap(v.Cut())) Ok("cut: nothing from outside the circle: " + corners(sent), corners(sent) == "blue blue blue blue blue" && !Enumerable.Range(0, 96 * 96).Any(i => sent.GetPixel(i % 96, i / 96).R > 100));
+            }
+
             // keeping them
             string home = Temp("album"), h = SoundFormat.Hash(b); var album = new Album(home); Ok("album: empty", album.Mine == null && album.MyHash == "" && album.Find(h) == null && album.Find("") == null && album.Find("..\\x") == null);
             Ok("album: my own", album.SetMine(b) && album.Mine != null && album.MyHash == h && new Album(home).MyHash == h && new Album(home).MyBytes.SequenceEqual(b)); Ok("album: removed", album.SetMine(null) && album.Mine == null && album.MyHash == "" && new Album(home).Mine == null);

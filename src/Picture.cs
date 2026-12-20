@@ -40,6 +40,21 @@ namespace PartySoundboard
             return b;
         }
 
+        /// Nothing from outside the circle stays in it: the corners repeat the circle's edge, so it still looks right when it is drawn smaller.
+        public static byte[] OnlyCircle(byte[] b)
+        {
+            const double mid = (Side - 1) / 2.0, edge = Side / 2.0 - 1;
+            for (int y = 0; y < Side; y++)
+                for (int x = 0; x < Side; x++)
+                {
+                    double dx = x - mid, dy = y - mid, far = Math.Sqrt(dx * dx + dy * dy);
+                    if (far <= Side / 2.0) continue;
+                    int source = (int)Math.Round(mid + dy * edge / far) * Side + (int)Math.Round(mid + dx * edge / far);
+                    Array.Copy(b, source * 3, b, (y * Side + x) * 3, 3);
+                }
+            return b;
+        }
+
         /// Part of a picture, drawn at another size.
         public static Bitmap Draw(Image source, RectangleF part, int w, int h)
         {
@@ -318,7 +333,7 @@ namespace PartySoundboard
             if (Moved != null) Moved();
         }
 
-        public byte[] Cut() { using (var b = Picture.Draw(photo, Part, Picture.Side, Picture.Side)) return Picture.ToBytes(b); }
+        public byte[] Cut() { using (var b = Picture.Draw(photo, Part, Picture.Side, Picture.Side)) return Picture.OnlyCircle(Picture.ToBytes(b)); }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
