@@ -33,6 +33,15 @@ A small Windows app: one file, no installer, no account. (It used to be called T
   large as the scale that Windows is set to, with text as sharp at 150% as at 100%.
 - If it does nothing in a game that runs as administrator, start PartySoundboard as administrator too.
 
+### The room code
+
+Every room gets its own random code of twelve letters and digits, far too many to guess. It shows as dots, so it doesn't
+get into a stream or a screenshot; click it to see it. **Copy** works either way.
+
+The code stays the same until you change it. If someone has it who shouldn't, click ↺ next to it twice: you get a new
+room with a new code, and send that to the friends who should come along. Whoever only has the old code can't follow.
+Friends who are still in the old room have to leave it and join with the new code.
+
 ### Your sounds
 
 Open **Sounds**. **Tab** is the first row and comes with a short "scoreboard doesn't matter" clip; ten more keys can be
@@ -52,7 +61,7 @@ folder next to the program, so the original can be moved or deleted.
 
 To **record a sound**, click **Record** on the Sounds page, speak into your microphone and click **Stop** (Esc throws it
 away). The quiet at both ends is cut off, and the recording goes into the first free row, which then waits for its key. It
-can be up to two minutes long and uses the microphone that is the default in Windows. Like every sound on a key, friends
+can be up to two minutes long (it is thrown away if you leave the page or hide the window before you stop) and uses the microphone that is the default in Windows. Like every sound on a key, friends
 in your room are offered it.
 
 ### Your picture
@@ -75,7 +84,8 @@ the room while you fetch it. Only share sounds you are allowed to share.
 
 PartySoundboard asks GitHub for a newer version when it starts, and every 12 hours. If there is one, a dot shows on
 **Settings** in the bar, and the button there turns into **Update to v...**. One click downloads it, checks it against GitHub's checksum, swaps the program
-and starts it again. Your name, room, keys, sounds and other settings stay. Nothing is installed without that click.
+and starts it again. The version before stays next to it as `PartySoundboard.old.exe` until the new one has run for a few
+seconds. Your name, room, keys, sounds and other settings stay. Nothing is installed without that click.
 
 To move on from TabSound, download `PartySoundboard.zip` once and put `PartySoundboard.exe` into the old folder: name, room
 and Tab sound stay. Friends who still have TabSound can be in the same room, but they only
@@ -92,6 +102,9 @@ You can check that: in [`src/Keys.cs`](src/Keys.cs) `RawKeys` receives the keys 
 
 ## Privacy and safety
 
+- Everyone in a room has the same key. Someone with a changed copy of the app could therefore pretend to be another
+  friend, put friends out of the room for a moment, or listen without being listed. Only share the code with people you
+  trust, and get a new one if it got out.
 - A friend's PC can make yours play a sound you picked or accepted, at your volume, a few times a second at most.
   There is no chat and there are no commands.
 - The microphone is open only between **Record** and **Stop**, at most two minutes, and never while the Sounds page is
@@ -146,6 +159,7 @@ On GitHub, the version comes from the release's tag (like `v2.0`); otherwise fro
 | `Sharing.cs` | sending sound files and pictures to friends |
 | `Updater.cs` | updates |
 | `Tests.cs`, `Tests2.cs` | the checks |
+| `program-test.ps1` | the checks that start the real program: closing it, a shutdown, an update |
 
 ## License
 

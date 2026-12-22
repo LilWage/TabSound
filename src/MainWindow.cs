@@ -444,7 +444,11 @@ namespace PartySoundboard
         NotifyIcon tray;
         MenuItem trayTab;
         System.Windows.Forms.Timer uiTimer;
-        bool quitting, updating, statusBad;
+        bool quitting, updating, statusBad, codeShown, worked;
+        int refreshing, playedAt = Environment.TickCount - 1000;
+        DateTime newCodeAsked = DateTime.MinValue;
+        /// Done once the window has been open for a few seconds, or when it is closed after that.
+        public Action WhenItWorks;
         int page;
         string status = "", offerText = "";
         Release latest;
@@ -538,7 +542,12 @@ namespace PartySoundboard
             Activated += (s, e) => Ui(() => { if (dpi != 0 && Look.Dpi(this) != dpi && WindowState == FormWindowState.Normal) Suit(Look.Dpi(this), Screen.FromControl(this).WorkingArea); }); // changed while it was minimized
 
             net.Name = Net.Clean(cfg.Name);
-            net.Changed += () => Ui(() => { RefreshFriends(); RefreshOffers(); });
+            // however fast messages come in, only one of these waits for the window at a time
+            net.Changed += () =>
+            {
+                if (Interlocked.Exchange(ref refreshing, 1) != 0) return;
+                if (!Ui(() => { Interlocked.Exchange(ref refreshing, 0); RefreshFriends(); RefreshOffers(); })) Interlocked.Exchange(ref refreshing, 0);
+            };
             net.Played += (who, me, s, extra, face) => Ui(() => OnPlayed(who, me, s, extra, face));
             net.Info += s => Ui(() => Status(s, true));
             net.Arrived += (s, data) => Ui(() => OnArrived(s, data));
@@ -671,19 +680,26 @@ namespace PartySoundboard
             leave.AccessibleName = "Leave the room";
             leave.Click += (s, e) => LeaveRoom();
             pnlIn.Controls.Add(leave);
-            chip = new Card(leave.Left - 10 - 210, 16, 210, 32, "") { BackColor = Look.Bg, Outlined = false, AccessibleName = "Room code" };
-            chip.Paint += (s, e) => Look.Outline(e.Graphics, Look.Edge, 1, new RectangleF(0.5f, 0.5f, 209, 31), Look.CardRadius - 2, false);
+            chip = new Card(leave.Left - 10 - 240, 16, 240, 32, "") { BackColor = Look.Bg, Outlined = false, AccessibleName = "Room code" };
+            chip.Paint += (s, e) => Look.Outline(e.Graphics, Look.Edge, 1, new RectangleF(0.5f, 0.5f, 239, 31), Look.CardRadius - 2, false);
             lblCode = Look.Line(10, 0, 130, 32, 10f, Look.Head);
             lblCode.Font = Look.Mono(10f, true);
             lblCode.TextAlign = ContentAlignment.MiddleLeft;
             lblCode.Cursor = Cursors.Hand;
-            lblCode.Click += (s, e) => CopyCode();
-            new ToolTip().SetToolTip(lblCode, "Send this code to your friends. Click to copy.");
+            lblCode.Click += (s, e) => { codeShown = !codeShown; ShowCode(); };
+            var tip = new ToolTip();
+            tip.SetToolTip(lblCode, "Click to show or hide the code. Copy works either way.");
             chip.Controls.Add(lblCode);
             var copy = Look.Btn("Copy", chip.Width - 3 - 62, 3, 62, 26, true);
             copy.AccessibleName = "Copy the room code";
             copy.Click += (s, e) => CopyCode();
             chip.Controls.Add(copy);
+            var fresh = Look.Btn("↺", chip.Width - 3 - 62 - 4 - 28, 3, 28, 26, false);
+            fresh.Kind = RoundButton.Kinds.Reset;
+            fresh.AccessibleName = "New room code";
+            tip.SetToolTip(fresh, "New code: the old one no longer leads to you");
+            fresh.Click += (s, e) => AskNewCode();
+            chip.Controls.Add(fresh);
             pnlIn.Controls.Add(chip);
 
             stats = new Stats(16, 60, w - 32, 60);
@@ -712,7 +728,13 @@ namespace PartySoundboard
             var play = Look.Btn("Play for everyone", 12, 116, 245, 32, true);
             play.Icon = "play";
             play.AccessibleName = "Play your Tab sound for everyone";
-            play.Click += (s, e) => PressTab();
+            play.Click += (s, e) =>
+            {
+                // Enter held down clicks it all the time; friends' PCs skip faster ones anyway
+                if (unchecked(Environment.TickCount - playedAt) < 450) return;
+                playedAt = Environment.TickCount;
+                PressTab();
+            };
             cardTab.Controls.Add(play);
             pnlIn.Controls.Add(cardTab);
 
@@ -888,7 +910,11 @@ namespace PartySoundboard
 
         public void ShowPage(int i)
         {
-            if (i != 1) sounds.Stop();
+            if (i != 1)
+            {
+                sounds.Stop();
+                if (sounds.StopRecording()) Status("The recording was thrown away, because you left the page.", true);
+            }
             var open = cropper;
             cropper = null;
             page = i;
@@ -1048,7 +1074,7 @@ namespace PartySoundboard
 
         void CopyCode()
         {
-            try { Clipboard.SetText(lblCode.Text); Status("Code copied. Send it to your friends.", false); }
+            try { Clipboard.SetText(net.Room.Code); Status("Code copied. Send it to your friends.", false); }
             catch { Status("Couldn't copy. Try again.", true); }
         }
 
@@ -1062,6 +1088,7 @@ namespace PartySoundboard
             if (updating) return;
             updating = true;
             lastCheck = DateTime.UtcNow;
+            string shown = btnUpdate.Text;
             if (clicked) btnUpdate.Text = "Checking…";
             ThreadPool.QueueUserWorkItem(_ =>
             {
@@ -1076,7 +1103,8 @@ namespace PartySoundboard
                     if (r == null) { AnswerOnButton("Can't check now", Look.Bad); Status("Couldn't ask GitHub for updates. Try again later.", true); }
                     else if (!Updater.IsNewer(r)) { AnswerOnButton("Latest version ✓", Look.GoodText); Status("No update: you have the latest version, " + Updater.Current + ".", false); }
                     else if (!r.Ready) { AnswerOnButton(r.Tag + " soon", Look.Warn); Status(r.Tag + " is still being prepared. Try again in a few minutes.", false); }
-                    else Update(r);
+                    else if (Updater.Agreed(shown, r)) Update(r);
+                    else Status(r.Tag + " is out. Click the button to install it.", false);
                 });
             });
         }
@@ -1093,7 +1121,7 @@ namespace PartySoundboard
         {
             answerUntil = DateTime.MinValue;
             bool newer = Updater.IsNewer(latest) && latest.Ready;
-            btnUpdate.Text = newer ? "Update to " + latest.Tag : "Check for updates";
+            btnUpdate.Text = newer ? Updater.Offer(latest) : "Check for updates";
             Look.Strong(btnUpdate, newer);
             lblUpdate.Text = newer ? latest.Tag + " is ready" : latest != null ? "Up to date" : "Not checked yet";
             lblUpdateNote.Text = "You have " + Updater.Current + ". " + (newer ? "It restarts by itself, in the same room." : "It asks GitHub at start and every 12 hours.");
@@ -1146,10 +1174,40 @@ namespace PartySoundboard
             net.Name = Net.Clean(txtName.Text);
             net.Join(r);
             noPicture.Clear();
+            codeShown = false;
+            newCodeAsked = DateTime.MinValue;
             cfg.LastCode = r.Code;
             cfg.Save();
             ShowRoom();
         }
+
+        /// The first click says what it does, the second one does it.
+        void AskNewCode()
+        {
+            if (Math.Abs((DateTime.UtcNow - newCodeAsked).TotalSeconds) < 6) { NewCode(); return; }
+            newCodeAsked = DateTime.UtcNow;
+            Status("Get a new code? Friends have to join again. Click once more.", false);
+        }
+
+        /// Another room with a code nobody has yet. Friends get in only with that one, so whoever has the old code stays outside.
+        public void NewCode()
+        {
+            offer = null;
+            feed.Clear();
+            JoinRoom(new Room(Room.NewCode()));
+            RefreshOffers();
+            Status("New code. Click Copy and send it to your friends.", false);
+        }
+
+        /// Dots until it is clicked: anyone who sees the code, like in a stream, could come in.
+        void ShowCode()
+        {
+            var r = net.Room;
+            lblCode.Text = r == null || !codeShown ? Dots : r.Code;
+            lblCode.AccessibleName = codeShown ? "Room code " + lblCode.Text : "Room code, hidden. Click to show it.";
+        }
+
+        public const string Dots = "••••-••••-••••";
 
         public void LeaveRoom()
         {
@@ -1166,7 +1224,7 @@ namespace PartySoundboard
         void ShowRoom()
         {
             var r = net.Room;
-            if (r != null) lblCode.Text = r.Code;
+            ShowCode();
             pnlIn.Visible = r != null;
             pnlOut.Visible = r == null;
             RefreshFriends();
@@ -1428,9 +1486,11 @@ namespace PartySoundboard
 
         // ---- window
 
-        void Ui(Action a)
+        /// False if there is no window to do it.
+        bool Ui(Action a)
         {
-            try { if (IsHandleCreated && !IsDisposed) BeginInvoke(a); } catch { }
+            try { if (IsHandleCreated && !IsDisposed) { BeginInvoke(a); return true; } } catch { }
+            return false;
         }
 
         /// While Sounds waits for a key, every key goes there, wherever the keyboard is.
@@ -1481,6 +1541,9 @@ namespace PartySoundboard
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            var well = new System.Windows.Forms.Timer { Interval = 5000 };
+            well.Tick += (s, ev) => { well.Dispose(); Worked(); };
+            well.Start();
             if (screenshot == null) return;
             var t = new System.Windows.Forms.Timer { Interval = 2500 };
             t.Tick += (s, ev) =>
@@ -1490,6 +1553,13 @@ namespace PartySoundboard
                 Close();
             };
             t.Start();
+        }
+
+        void Worked()
+        {
+            if (worked) return;
+            worked = true;
+            if (WhenItWorks != null) WhenItWorks();
         }
 
         public static void Snap(Form f, string file)
@@ -1528,6 +1598,7 @@ namespace PartySoundboard
             {
                 e.Cancel = true;
                 sounds.Stop();
+                sounds.StopRecording();
                 tray.Visible = true;
                 Hide();
                 if (!cfg.TrayTold)
@@ -1538,14 +1609,22 @@ namespace PartySoundboard
                 cfg.Save();
                 return;
             }
+            cfg.Save();
+            base.OnFormClosing(e);
+        }
+
+        /// Only now it is sure: before, another program can still stop Windows from shutting down, and then this one goes on.
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            sounds.StopRecording();
             tray.Visible = false;
             tray.Dispose();
-            cfg.Save();
             uiTimer.Stop();
             net.Dispose();
             Sound.Close();
             Look.Changed -= Recolour;
-            base.OnFormClosing(e);
+            Worked();
+            base.OnFormClosed(e);
         }
 
         protected override void Dispose(bool disposing)
@@ -1585,8 +1664,8 @@ namespace PartySoundboard
                 if (first && Updater.TakeNewName(Application.ExecutablePath, args)) return;
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                if (first) Updater.CleanUp(Application.ExecutablePath);
                 var form = new MainForm(args);
+                if (first) form.WhenItWorks = () => Updater.CleanUp(Application.ExecutablePath);
                 if (first) form.ListenForSecondStart(new EventWaitHandle(false, EventResetMode.AutoReset, name + ".show"));
                 Application.Run(form);
             }
