@@ -825,7 +825,7 @@ namespace PartySoundboard
         {
             var s = new byte[256]; foreach (int h in held) s[h] = 0x80;
             SetKeyboardState(s); bool alt = held.Contains(0x12);
-            PostMessageW(f.Handle, alt ? 0x104 : 0x100, (IntPtr)vk, (IntPtr)(alt ? 0x20000001 : 1));
+            PostMessageW(f.Handle, alt ? 0x104 : 0x100, (IntPtr)vk, (IntPtr)((alt ? 0x20000001 : 1) | (vk == 0x2E ? 0x1000000 : 0))); // (the Del key itself, not the one of the number pad)
             Application.DoEvents(); SetKeyboardState(new byte[256]);
         }
 
@@ -870,7 +870,7 @@ namespace PartySoundboard
                 // Enter held down on the button
                 int p0 = f.Network.Presses; var all = All(f).First(c => c.AccessibleName == "Play your Tab sound for everyone"); for (int i = 0; i < 6; i++) Press(f, all); Ok("many clicks at once are one: " + (f.Network.Presses - p0), f.Network.Presses == p0 + 1); PumpFor(500); Press(f, all); Ok("the next one counts", f.Network.Presses == p0 + 2); int p1 = p0 + 2;
                 // the code: dots until it is clicked
-                Control dots = find(f, MainForm.Dots), fresh = All(f).First(c => c.AccessibleName == "New room code"); Ok("the code is hidden", !All(f).Any(c => c.Text == code)); SendMessageW(dots.Handle, 0x201, (IntPtr)1, (IntPtr)0x50005); SendMessageW(dots.Handle, 0x202, IntPtr.Zero, (IntPtr)0x50005); PumpFor(30); Ok("a click shows it", dots.Text == code); still("code shown");
+                Control dots = find(f, MainForm.Dots), fresh = All(f).First(c => c.AccessibleName == "New room code"); Ok("the code is hidden", !All(f).Any(c => c.Text == code)); typeof(Control).GetMethod("OnClick", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Invoke(dots, new object[] { EventArgs.Empty }); PumpFor(30); /* a sent click is lost where another window lies on top */ Ok("a click shows it", dots.Text == code); still("code shown");
                 Press(f, fresh); Ok("asks first: " + f.StatusText, f.Network.Room.Code == code && f.StatusText.StartsWith("Get a new code?")); Press(f, fresh); string next = f.Network.Room.Code; Ok("a new code: " + f.StatusText, next != code && Room.Normalize(next) == next && dots.Text == MainForm.Dots && f.StatusText.StartsWith("New code.") && Settings.Load().LastCode == next); Ok("made here, without its code", Settings.Load().Made.SequenceEqual(new[] { new Room(next).Topic }));
                 PumpFor(1500); Ok("nobody follows by themselves", f.Network.Friends().Count == 0 && friends[0].Net.Friends().All(x => x.Name != "Ann")); still("new code"); friends[0].Net.Join(new Room(next)); Ok("a friend with the new code does", PumpUntil(() => f.List.Rows.Any(r => r[0].EndsWith("Friend 0")), 8000));
                 friends[0].Net.Join(new Room(code)); f.JoinRoom(new Room(code)); Ok("back in the first room", PumpUntil(() => f.List.Rows.Length == 4 && friends[0].Net.Friends().Count == 3, 10000));
