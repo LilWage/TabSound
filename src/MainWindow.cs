@@ -21,6 +21,8 @@ namespace PartySoundboard
         public string Pictures = "ask"; // friends': ask, on or off
         public int Volume = 70;
         public bool TabOn = true, Hide, Tray, TrayTold;
+        public string MatchKey = "";                                       // starts a new match, like "1.120"
+        public readonly List<string> Made = new List<string>();            // codes of the rooms that were made here, the latest last
         public string[] Keys = new string[SoundsWindow.Rows];              // "1.49:airhorn (12ab34cd).mp3"
         public readonly List<string> Refused = new List<string>();         // sounds the person said No to
         string path, old;
@@ -86,6 +88,8 @@ namespace PartySoundboard
                     if (k == "name") s.Name = v;
                     else if (k == "sound") s.Sound = v;
                     else if (k == "room") s.LastCode = Unprotect(v);
+                    else if (k == "made") s.Made.AddRange(Unprotect(v).Split(',').Where(c => Room.Normalize(c) == c).Take(20));
+                    else if (k == "match") s.MatchKey = v;
                     else if (k == "hide") s.Hide = v == "on";
                     else if (k == "volume") { if (int.TryParse(v, out n)) s.Volume = Math.Max(0, Math.Min(100, n)); }
                     else if (k == "tray") { s.Tray = v != "off"; s.TrayTold = v == "told"; }
@@ -121,6 +125,8 @@ namespace PartySoundboard
             add("name", Name);
             add("sound", Sound);
             add("room", Protect(LastCode));
+            if (Made.Count > 0) add("made", Protect(string.Join(",", Made)));
+            if (MatchKey != "") add("match", MatchKey);
             add("hide", Hide ? "on" : "off");
             add("volume", Volume.ToString());
             add("tray", !Tray ? "off" : TrayTold ? "told" : "on");
@@ -267,7 +273,7 @@ namespace PartySoundboard
     public class FriendList : Control
     {
         public const int Row = 36, HeadRow = 24;
-        string[][] rows = new string[0][]; // dot and name, connection, presses, the hash of the picture; or one text
+        string[][] rows = new string[0][]; // dot and name, connection, presses, the hash of the picture, presses in this match; or one text
         int top;
         readonly Font small = Look.Body(9f), mono = Look.Mono(9.75f, false), letter = Look.Bold(8.5f);
 
@@ -329,13 +335,14 @@ namespace PartySoundboard
             var g = Look.Start(e, this, out W, out H);
             g.Clear(BackColor);
             var f = Look.OneLine;
-            int end = W - (MaxTop > 0 ? 14 : 4), c1 = (int)(W * .40), c2 = (int)(W * .64), c3 = (int)(W * .78);
+            int end = W - (MaxTop > 0 ? 14 : 4), c1 = (int)(W * .36), c2 = (int)(W * .60), c3 = (int)(W * .72), cm = end - 48; // cm: where the match's numbers end
             Look.Draw(g, "Name", small, new Rectangle(4, 0, c1 - 4, HeadRow), Look.Dim, f);
             Look.Draw(g, "Connection", small, new Rectangle(c1, 0, c2 - c1, HeadRow), Look.Dim, f);
             Look.Draw(g, "Delay", small, new Rectangle(c2, 0, c3 - c2 - 8, HeadRow), Look.Dim, f | TextFormatFlags.Right);
-            Look.Draw(g, "Presses", small, new Rectangle(c3, 0, end - c3, HeadRow), Look.Dim, f | TextFormatFlags.Right);
+            Look.Draw(g, "Match", small, new Rectangle(c3, 0, cm - c3, HeadRow), Look.Dim, f | TextFormatFlags.Right);
+            Look.Draw(g, "Total", small, new Rectangle(cm, 0, end - cm, HeadRow), Look.Dim, f | TextFormatFlags.Right);
             int most = 1;
-            foreach (var t in rows) { int n; if (t.Length >= 3 && int.TryParse(t[2], out n)) most = Math.Max(most, n); }
+            foreach (var t in rows) { int n; if (t.Length > 4 && int.TryParse(t[4], out n)) most = Math.Max(most, n); }
             for (int i = 0; i < Visible1 && top + i < rows.Length; i++)
             {
                 string[] t = rows[top + i];
@@ -357,10 +364,11 @@ namespace PartySoundboard
                 Look.Draw(g, kind, Font, new Rectangle(c1 + (me ? 0 : 14), y, c2 - c1 - 14, Row), c, f);
                 Look.Draw(g, delay, mono, new Rectangle(c2, y, c3 - c2 - 8, Row), delay == "–" ? Look.Dim : Look.Fg, f | TextFormatFlags.Right);
                 int n;
-                int.TryParse(t[2], out n);
-                float bar = n <= 0 ? 0 : Math.Max(4, 56f * n / most);
-                if (bar > 0) Look.Fill(g, me ? Look.Acc : Look.Hover, new RectangleF(end - 34 - bar, y + Row / 2f - 2, bar, 4), 2);
-                Look.Draw(g, t[2], mono, new Rectangle(end - 30, y, 30, Row), Look.Fg, f | TextFormatFlags.Right);
+                int.TryParse(t[4], out n);
+                float bar = n <= 0 ? 0 : Math.Max(4, 50f * n / most);
+                if (bar > 0) Look.Fill(g, me ? Look.Acc : Look.Hover, new RectangleF(cm - 38 - bar, y + Row / 2f - 2, bar, 4), 2);
+                Look.Draw(g, t[4], mono, new Rectangle(cm - 34, y, 34, Row), Look.Fg, f | TextFormatFlags.Right);
+                Look.Draw(g, t[2], mono, new Rectangle(end - 42, y, 42, Row), Look.Dim, f | TextFormatFlags.Right);
             }
             if (MaxTop == 0) return;
             int area = H - HeadRow - 6, h = Math.Max(16, area * Visible1 / rows.Length);
@@ -395,7 +403,7 @@ namespace PartySoundboard
                         var rows = parent.list.rows;
                         if (i >= rows.Length) return "";
                         string[] t = rows[i];
-                        return t.Length < 3 ? t[0] : t[0].Substring(1) + ", " + t[1] + ", pressed " + t[2];
+                        return t.Length < 3 ? t[0] : t[0].Substring(1) + ", " + t[1] + ", pressed " + t[4] + " in this match, " + t[2] + " in total";
                     }
                 }
 
@@ -440,6 +448,9 @@ namespace PartySoundboard
         Feed feed;
         Bar getting;
         Button btnUpdate, btnYes, btnNo, btnAdd;
+        RoundButton btnMatch, btnMatchKey;
+        Combo matchKey;
+        bool matchWaits; // for its key
         Swatch[] swatches;
         NotifyIcon tray;
         MenuItem trayTab;
@@ -457,6 +468,8 @@ namespace PartySoundboard
         public SoundsWindow SoundsForm { get { return sounds; } }
         public Binding[] Bindings { get { return keys; } }
         public Binding TabKey { get { return tab; } }
+        /// Starts a new match; none if it isn't set.
+        public Combo MatchKey { get { return matchKey; } }
         public Library Sounds { get { return library; } }
         /// "Name: sound (size)" while a friend's sound is offered; otherwise what the card says.
         public string OfferText { get { return offerText; } }
@@ -521,8 +534,10 @@ namespace PartySoundboard
                 keys[i].Sound = library.Look(Path.Combine(library.Folder, p[1]));
                 if (keys[i].Sound == null) keys[i].Missing = p[1];
             }
+            matchKey = Combo.Load(cfg.MatchKey);
+            if (keys.Any(k => k.Key.Equals(matchKey))) matchKey = new Combo(); // changed by hand
             DescribeTab();
-            sounds = new SoundsWindow(tab, keys, library);
+            sounds = new SoundsWindow(tab, keys, library) { Reserved = matchKey };
             sounds.Changed += KeysChanged;
             sounds.Try += k => { string err = Sound.Play(k == tab ? cfg.Sound : k.Sound.Path, cfg.Volume); Status(err ?? "Only you heard that.", err != null); };
             sounds.AskAgain += () => { cfg.Refused.Clear(); cfg.Save(); RefreshOffers(); };
@@ -534,12 +549,13 @@ namespace PartySoundboard
             cfg.Trouble = () => Status(cfg.Unread ? "Your settings couldn't be read. Restart the app." : "Settings couldn't be saved: the file is in use.", true);
             if (cfg.Unread) cfg.Trouble();
             Look.Changed += Recolour;
-            Deactivate += (s, e) => sounds.Stop();
+            Deactivate += (s, e) => { sounds.Stop(); StopMatchKey(); };
             Activated += (s, e) => Ui(() => { if (dpi != 0 && Look.Dpi(this) != dpi && WindowState == FormWindowState.Normal) Suit(Look.Dpi(this), Screen.FromControl(this).WorkingArea); }); // changed while it was minimized
 
             net.Name = Net.Clean(cfg.Name);
             net.Changed += () => Ui(() => { RefreshFriends(); RefreshOffers(); });
             net.Played += (who, me, s, extra, face) => Ui(() => OnPlayed(who, me, s, extra, face));
+            net.MatchStarted += (who, me) => Ui(() => { RefreshFriends(); Status(me ? "New match: everyone starts at 0." : who + " started a new match.", false); });
             net.Info += s => Ui(() => Status(s, true));
             net.Arrived += (s, data) => Ui(() => OnArrived(s, data));
             net.SetPicture(album.MyHash);
@@ -645,7 +661,7 @@ namespace PartySoundboard
             txtName.Leave += (s, e) => cfg.Save();
             pnlOut.Controls.Add(name);
             var create = Look.Btn("Create a room", x, 248, fw, 40, true);
-            create.Click += (s, e) => JoinRoom(new Room(Room.NewCode()));
+            create.Click += (s, e) => CreateRoom();
             pnlOut.Controls.Add(create);
             pnlOut.Controls.Add(new Rule("or join a friend", x, 302, fw));
             var code = new Field(x, 334, fw - 92, 36);
@@ -689,9 +705,22 @@ namespace PartySoundboard
             stats = new Stats(16, 60, w - 32, 60);
             pnlIn.Controls.Add(stats);
 
-            var people = new Card(16, 132, 565, 214, "People") { Aside = "Presses since opening the app" };
+            var people = new Card(16, 132, 565, 214, "People");
             lstFriends = new FriendList { Location = new Point(8, 34), Size = new Size(549, FriendList.HeadRow + 4 * FriendList.Row + 4), ForeColor = Look.Fg, Font = Look.Body(9.75f), AccessibleName = "People in the room", Pictures = FaceOf };
             people.Controls.Add(lstFriends);
+            // for whoever made the room: everyone's match counter back to 0, also with a key during a game
+            btnMatchKey = Look.Btn("", 565 - 12 - 100 - 8 - 124, 5, 124, 26, false);
+            btnMatchKey.Kind = RoundButton.Kinds.Key;
+            btnMatchKey.Font = Look.Mono(8.25f, true);
+            btnMatchKey.AutoEllipsis = true;
+            btnMatchKey.Click += (s, e) => { if (matchWaits) StopMatchKey(); else WaitForMatchKey(); };
+            btnMatchKey.Leave += (s, e) => StopMatchKey();
+            people.Controls.Add(btnMatchKey);
+            btnMatch = Look.Btn("New match", 565 - 12 - 100, 5, 100, 26, false);
+            btnMatch.AccessibleName = "New match: everyone's match counter starts at 0";
+            btnMatch.Click += (s, e) => NewMatch();
+            people.Controls.Add(btnMatch);
+            ShowMatchKey();
             pnlIn.Controls.Add(people);
 
             var cardTab = new Card(591, 132, 269, 160, "Your Tab sound") { Outlined = true };
@@ -889,6 +918,7 @@ namespace PartySoundboard
         public void ShowPage(int i)
         {
             if (i != 1) sounds.Stop();
+            StopMatchKey();
             var open = cropper;
             cropper = null;
             page = i;
@@ -1141,10 +1171,19 @@ namespace PartySoundboard
             txtCode.Text = "";
         }
 
+        /// A new room. This PC remembers that it made it, for as long as the settings are there.
+        public void CreateRoom()
+        {
+            var r = new Room(Room.NewCode());
+            cfg.Made.Add(r.Code);
+            if (cfg.Made.Count > 20) cfg.Made.RemoveAt(0);
+            JoinRoom(r);
+        }
+
         public void JoinRoom(Room r)
         {
             net.Name = Net.Clean(txtName.Text);
-            net.Join(r);
+            net.Join(r, cfg.Made.Contains(r.Code));
             noPicture.Clear();
             cfg.LastCode = r.Code;
             cfg.Save();
@@ -1173,6 +1212,74 @@ namespace PartySoundboard
             if (pages != null) Header();
         }
 
+        // ---- matches
+
+        void NewMatch()
+        {
+            StopMatchKey();
+            if (net.Room == null) Status("You're not in a room.", true);
+            else if (!net.ResetMatch()) Status("Only whoever made the room can start a new match.", true);
+        }
+
+        void ShowMatchKey()
+        {
+            string t = matchWaits ? "Press keys…" : matchKey.IsNone ? "Set a hotkey" : matchKey.Name;
+            if (btnMatchKey.Text != t) btnMatchKey.Text = t;
+            // as wide as the key is drawn, so it stays next to the button
+            int wide = Math.Min(180, Math.Max(41, Look.Need(t, btnMatchKey.Font) - 2 * Look.Inset(btnMatchKey.Font) + 15));
+            var at = new Rectangle(565 - 12 - 100 - 8 - wide, 5, wide, 26);
+            if (Look.At(btnMatchKey) != at) Look.Put(btnMatchKey, at);
+            btnMatchKey.ForeColor = matchWaits ? Look.AccLight : matchKey.IsNone ? Look.Dim : Look.Head;
+            btnMatchKey.Lit = matchWaits;
+            btnMatchKey.Empty = matchKey.IsNone;
+            btnMatchKey.AccessibleName = matchKey.IsNone ? "Set a hotkey for a new match" : "Hotkey for a new match: " + matchKey.Name;
+        }
+
+        void WaitForMatchKey()
+        {
+            matchWaits = true;
+            ShowMatchKey();
+            Status("Press the key for a new match. Esc stops" + (matchKey.IsNone ? "." : ", Del removes it."), false);
+        }
+
+        void StopMatchKey()
+        {
+            if (!matchWaits) return;
+            matchWaits = false;
+            ShowMatchKey();
+        }
+
+        /// The key that starts a new match, or none. False, and it says why, if it can't be that one.
+        public bool SetMatchKey(Combo c)
+        {
+            if (!c.IsNone)
+            {
+                var other = keys.FirstOrDefault(k => k.Key.Equals(c));
+                string why = c.Vk == Combo.Tab.Vk ? "Tab plays your sound. Pick another key." : other != null ? c.Name + " is already used on the Sounds page."
+                    : c.IsTyping ? "You'd press that while typing. Use Ctrl or Alt." : c.Mods == 0 && c.Problem() != null && Trigger.ModifierOf(c.Vk) == 0 ? "Hold Ctrl or Alt as well, or use an F-key." : c.Problem();
+                if (why != null) { Status(why, true); return false; }
+            }
+            matchKey = c;
+            sounds.Reserved = c;
+            cfg.MatchKey = c.Save();
+            cfg.Save();
+            WatchKeys();
+            StopMatchKey();
+            ShowMatchKey();
+            Status(c.IsNone ? "No hotkey for a new match." : c.Name + " starts a new match, also in a game.", false);
+            return true;
+        }
+
+        bool TakeMatchKey(ref Message m, Keys keyData)
+        {
+            int vk = (int)(keyData & Keys.KeyCode);
+            if (vk == 0x1B) { StopMatchKey(); Status("", false); return true; }
+            if (Trigger.ModifierOf(vk) != 0) return true; // the other key is still to come
+            var c = Combo.From(ref m, keyData);
+            if (c.Mods == 0 && (vk == 0x2E || vk == 0x08) && c.Vk == vk) SetMatchKey(new Combo()); else SetMatchKey(c);
+            return true;
+        }
+
         void RefreshFriends()
         {
             if (lstFriends == null) return;
@@ -1182,9 +1289,9 @@ namespace PartySoundboard
             else
             {
                 var back = net.RelayBack;
-                rows.Add(new[] { "●" + Net.Clean(net.Name), "you", net.Presses.ToString(), album.MyHash });
+                rows.Add(new[] { "●" + Net.Clean(net.Name), "you", net.Presses.ToString(), album.MyHash, net.Match.ToString() });
                 foreach (var f in list)
-                    rows.Add(new[] { (f.Direct ? "●" : "○") + f.Name, f.Direct ? "direct" + (f.Rtt >= 0 ? ", " + f.Rtt + " ms" : "") : back != null ? "relay back " + back.Value.ToString("HH:mm") : "through the relay", f.Presses.ToString(), Seen(f) });
+                    rows.Add(new[] { (f.Direct ? "●" : "○") + f.Name, f.Direct ? "direct" + (f.Rtt >= 0 ? ", " + f.Rtt + " ms" : "") : back != null ? "relay back " + back.Value.ToString("HH:mm") : "through the relay", f.Presses.ToString(), Seen(f), f.Match.ToString() });
                 if (list.Count == 0) rows.Add(new[] { back != null ? "Friends show up when the relay is back, at " + back.Value.ToString("HH:mm") + "." : "Waiting for friends to join… Send them the code above." });
             }
             lstFriends.ShowRows(rows.ToArray());
@@ -1194,10 +1301,16 @@ namespace PartySoundboard
             string[] how = list.Count == 0 ? new[] { "Just you so far" } : relay == 0 ? new[] { direct + " direct" } : direct == 0 ? new[] { relay + " via relay" } : new[] { direct + " direct", "·", relay + " via relay" };
             Color[] colours = list.Count == 0 ? new[] { Look.Dim } : relay == 0 ? new[] { Look.GoodText } : direct == 0 ? new[] { Look.Warn } : new[] { Look.GoodText, Look.Dim, Look.Warn };
             stats.Set(0, (list.Count + 1).ToString(), "in the room", how, colours);
-            int total = net.Presses + list.Sum(f => f.Presses);
-            var most = list.OrderByDescending(f => f.Presses).FirstOrDefault();
-            string lead = total == 0 ? "Nobody pressed yet" : most != null && most.Presses > net.Presses ? most.Name + " leads with " + most.Presses : "You lead with " + net.Presses;
-            stats.Set(1, total.ToString(), total == 1 ? "press" : "presses", new[] { lead }, new[] { Look.Dim });
+            int mine = net.Match, match = mine + list.Sum(f => f.Match), total = net.Presses + list.Sum(f => f.Presses);
+            var most = list.OrderByDescending(f => f.Match).FirstOrDefault();
+            string lead = match == 0 ? "nobody pressed yet" : most != null && most.Match > mine ? most.Name + " leads with " + most.Match : "you lead with " + mine;
+            stats.Set(1, match.ToString(), (match == 1 ? "press" : "presses") + " this match", new[] { total + " in total · " + lead }, new[] { Look.Dim });
+            if (net.Room != null)
+            {
+                bool may = net.CanReset;
+                if (!may) StopMatchKey();
+                btnMatch.Visible = btnMatchKey.Visible = may;
+            }
             ShowVolume();
         }
 
@@ -1240,7 +1353,7 @@ namespace PartySoundboard
             net.SetMine(new[] { m == null ? null : m.Ref }.Concat(keys.Where(k => k.Sound != null && !k.Key.IsNone).Select(k => k.Sound.Ref)).Where(r => r != null && r.Hash != Sound.DefaultHash));
         }
 
-        void WatchKeys() { trigger.Watch(new[] { Combo.Tab }.Concat(keys.Where(k => k.Sound != null).Select(k => k.Key))); }
+        void WatchKeys() { trigger.Watch(new[] { Combo.Tab, matchKey }.Concat(keys.Where(k => k.Sound != null).Select(k => k.Key))); }
 
         void KeysChanged()
         {
@@ -1271,6 +1384,7 @@ namespace PartySoundboard
         {
             if (c.IsNone) return;
             if (c.Equals(Combo.Tab)) { PressTab(); return; }
+            if (c.Equals(matchKey)) { NewMatch(); return; }
             var k = keys.FirstOrDefault(x => x.Key.Equals(c) && x.Sound != null);
             if (k != null) { lastKey = c.Name; net.Play(k.Sound.Ref, true); }
         }
@@ -1433,10 +1547,11 @@ namespace PartySoundboard
             try { if (IsHandleCreated && !IsDisposed) BeginInvoke(a); } catch { }
         }
 
-        /// While Sounds waits for a key, every key goes there, wherever the keyboard is.
+        /// While Sounds or the hotkey for a new match waits for a key, every key goes there, wherever the keyboard is.
         protected override bool ProcessCmdKey(ref Message m, Keys keyData)
         {
             if (sounds.IsCapturing && sounds.TakeKey(ref m, keyData)) return true;
+            if (matchWaits) return TakeMatchKey(ref m, keyData);
             return base.ProcessCmdKey(ref m, keyData);
         }
 

@@ -861,6 +861,17 @@ namespace PartySoundboard
                 }
                 still("scrolled"); foreach (var g in friends.Skip(3)) g.Net.Leave(0); Ok("friends leave", PumpUntil(() => f.List.Rows.Length == 4, 5000) && f.List.TopRow == 0); still("left");
 
+                // a new match, with the button and with its key
+                Control reset = find(f, "New match"), mkey = find(f, "Set a hotkey"); friends[1].Net.Play(); Func<int, int, string> cellOf = (row, col) => f.List.Rows[row][col];
+                Ok("both counters show", PumpUntil(() => f.List.Rows.Skip(1).Any(r => r[2] == "1" && r[4] == "1"), 5000)); Press(f, reset);
+                Ok("the button: " + f.StatusText, PumpUntil(() => f.List.Rows.All(r => r[4] == "0") && f.List.Rows.Any(r => r[2] == "1") && f.StatusText == "New match: everyone starts at 0.", 5000)); still("new match");
+                Press(f, mkey); Ok("waits for its key", mkey.Text == "Press keys…"); Type(f, 0x4D); Ok("a plain letter for it: " + f.StatusText, mkey.Text == "Press keys…" && f.StatusText.StartsWith("Hold Ctrl")); Type(f, 0x09); Ok("Tab for it: " + f.StatusText, f.StatusText.StartsWith("Tab plays"));
+                Type(f, 0x78, 0x11); Ok("ctrl+F9: " + f.StatusText, mkey.Text == "Ctrl+F9" && f.MatchKey.Name == "Ctrl+F9" && Settings.Load().MatchKey == f.MatchKey.Save()); foreach (var t in TooLong(f).Concat(Covered(f))) Ok("the key for a match: " + t, false);
+                f.Press(Combo.Tab); PumpUntil(() => cellOf(0, 4) == "1", 3000); PumpFor(1100); f.Press(f.MatchKey); Ok("the key starts one", PumpUntil(() => cellOf(0, 4) == "0" && cellOf(0, 2) == "1", 3000) && f.Network.Presses == 1);
+                Ok("not for a sound as well: " + w.StatusText, !w.SetKey(0, f.MatchKey) && w.StatusText == "Ctrl+F9 already starts a new match."); Press(f, mkey); Type(f, 0x1B); Ok("esc keeps it", mkey.Text == "Ctrl+F9");
+                Press(f, mkey); Type(f, 0x2E); Ok("del removes it", mkey.Text == "Set a hotkey" && f.MatchKey.IsNone && Settings.Load().MatchKey == ""); still("no key for a match"); int own0 = f.Network.Presses;
+                friends[2].Net.Join(new Room(code), true); Ok("the creator is here: no button", PumpUntil(() => !f.Network.CanReset, 8000) && PumpUntil(() => !reset.Visible && !mkey.Visible, 3000)); friends[2].Net.Join(new Room(code)); Ok("and back", PumpUntil(() => reset.Visible && f.List.Rows.Length == 4, 8000)); still("creator gone");
+
                 // a friend's sounds
                 var ben = friends[0]; byte[] b1 = Tone(350, 1500), b2 = Tone(450, 1500); var s1 = ben.Add("air horn", b1); var s2 = ben.Add(new string('W', 24), b2);
                 using (var a = Shot(f))
@@ -896,7 +907,7 @@ namespace PartySoundboard
                 w.Drop(new[] { bruh }, 1); Ok("dropped on a row", cell(1, 1).Text == "bruh");
                 w.Drop(Enumerable.Range(0, 12).Select(i => file(i == 0 ? new string('W', 40) : "more " + i, 900 + i)).ToArray(), -1); Ok("dropped many: " + w.StatusText, f.Bindings.All(b => b.Sound != null) && w.StatusText == "All 10 rows are full. 4 left out."); still("full");
                 w.Drop(new[] { Path.Combine(data, "PartySoundboard.ini") }, 9); Ok("dropped rubbish: " + w.StatusText, w.StatusText == "That file has no sound that can be read."); still("rubbish");
-                Press(w, cell(0, 2)); Ok("▶ plays it here", PumpUntil(() => Sound.Current == f.Bindings[0].Sound.Path, 2000) && f.Network.Presses == 0);
+                Press(w, cell(0, 2)); Ok("▶ plays it here", PumpUntil(() => Sound.Current == f.Bindings[0].Sound.Path, 2000) && f.Network.Presses == own0);
                 Ok("friends are told", PumpUntil(() => ben.From("Ann").Length == 5, 8000) && ben.From("Ann").Any(x => x.Title == "my horn"));
                 int before = ben.Box.Count; f.Press(new Combo(1, 0x31)); Ok("my key", PumpUntil(() => ben.Box.Count == before + 1 && ben.Box.Last != null && ben.Box.Last.Title == "my horn", 5000) && Sound.Current == f.Bindings[0].Sound.Path && f.StatusText == "You played my horn.");
                 ben.Net.Want(ben.From("Ann").First(x => x.Title == "my horn"), ben.Id("Ann")); Ok("and a friend can have it", PumpUntil(() => ben.Got.Any(x => x.Key.Title == "my horn" && x.Value != null && x.Value.SequenceEqual(File.ReadAllBytes(horn))), 10000));
@@ -930,7 +941,8 @@ namespace PartySoundboard
                 using (var low = new Form { ClientSize = new Size(420, 636), FormBorderStyle = FormBorderStyle.FixedSingle }) { var b = new Button { Bounds = new Rectangle(256, 596, 76, 28) }; low.Controls.Add(b); Look.Fit(low, 600); low.Show(); PumpFor(50); low.ScrollControlIntoView(b); Ok("a low screen: everything can be reached", low.Height <= 600 && low.ClientRectangle.Contains(b.Bounds) && !low.HorizontalScroll.Visible); }
                 string keys = string.Join(" ", f.Bindings.Select(b => b.Key.Save() + (b.Sound == null ? "" : b.Sound.Ref.Hash)));
                 // leaving, joining, hiding
-                f.LeaveRoom(); PumpFor(200); still("left the room"); f.JoinRoom(new Room(code)); PumpUntil(() => f.List.Rows.Length == 4, 8000); still("joined again");
+                f.LeaveRoom(); PumpFor(200); still("left the room"); f.CreateRoom(); string made = f.Network.Room.Code; Ok("a room made here is remembered", Settings.Load().Made.SequenceEqual(new[] { made }) && !File.ReadAllText(Path.Combine(data, "PartySoundboard.ini")).Contains(made)); f.LeaveRoom();
+                f.JoinRoom(new Room(code)); PumpUntil(() => f.List.Rows.Length == 4, 8000); still("joined again");
                 foreach (var c in All(f).OfType<CheckBox>().ToArray()) { c.Checked = !c.Checked; PumpFor(100); still(c.Text); c.Checked = !c.Checked; PumpFor(100); }
                 foreach (var v in new[] { 0, 7, 100, 0 }) { All(f).OfType<Slider>().Single().Value = v; PumpFor(20); still("volume " + v); }
                 w.Close(); Ok("closing it goes back to the room", !w.IsDisposed && !w.Visible && f.Visible && f.Page == 0); w.ShowNextTo(f); Ok("and Sounds opens again", w.Visible && f.Page == 1); still("open again");
