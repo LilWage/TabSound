@@ -54,20 +54,84 @@ namespace PartySoundboard
             if (Is(b, 0, "RIFF") && Is(b, 8, "WAVE"))
             {
                 long at = 12;
-                while (at + 24 <= b.Length)
+                bool plain = false;
+                while (at + 8 <= b.Length)
                 {
                     uint len = BitConverter.ToUInt32(b, (int)at + 4);
                     if (Is(b, (int)at, "fmt "))
                     {
-                        int tag = BitConverter.ToUInt16(b, (int)at + 8);
-                        return tag == 1 || tag == 3 || tag == 0xFFFE ? "wav" : null; // plain samples only
+                        if (plain || !Plain(b, (int)at + 8, len)) return null; // a second one could say something else
+                        plain = true;
                     }
                     at += 8 + (long)len + (len & 1);
                 }
-                return null;
+                return plain ? "wav" : null;
             }
-            if (Is(b, 0, "ID3") || (b[0] == 0xFF && (b[1] & 0xE0) == 0xE0 && (b[1] & 0x06) != 0 && (b[1] & 0x18) != 0x08)) return "mp3";
-            return null;
+            return IsMp3(b) ? "mp3" : null;
+        }
+
+        static readonly byte[] SubFormat = { 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71 }; // after the two bytes of the tag
+
+        /// Plain samples only, also when the format is spelled out in the longer way.
+        static bool Plain(byte[] b, int at, uint len)
+        {
+            if (len < 16 || at + (long)len > b.Length) return false;
+            int tag = BitConverter.ToUInt16(b, at), channels = BitConverter.ToUInt16(b, at + 2), bits = BitConverter.ToUInt16(b, at + 14);
+            uint rate = BitConverter.ToUInt32(b, at + 4);
+            if (tag == 0xFFFE)
+            {
+                if (len < 40) return false;
+                tag = BitConverter.ToUInt16(b, at + 24);
+                for (int i = 0; i < SubFormat.Length; i++) if (b[at + 26 + i] != SubFormat[i]) return false;
+            }
+            return (tag == 1 || tag == 3) && channels >= 1 && channels <= 8 && rate >= 1000 && rate <= 400000 && bits >= 8 && bits <= 64 && bits % 8 == 0;
+        }
+
+        /// Three pieces of mp3 right after each other, at the start or after the notes about the song.
+        static bool IsMp3(byte[] b)
+        {
+            long at = 0;
+            while (at + 10 <= b.Length && Is(b, (int)at, "ID3"))
+            {
+                int i = (int)at;
+                if ((b[i + 6] | b[i + 7] | b[i + 8] | b[i + 9]) > 127) return false;
+                at += 10 + (b[i + 6] << 21 | b[i + 7] << 14 | b[i + 8] << 7 | b[i + 9]) + ((b[i + 5] & 0x10) != 0 ? 10 : 0);
+            }
+            bool notes = at > 0;
+            while (notes && at < b.Length && b[at] == 0) at++;
+            for (int skip = 0; skip <= (notes ? 4096 : 0); skip++) // some programs get the length of the notes a little wrong
+            {
+                long p = at + skip;
+                int n = 0, first = 0;
+                for (; n < 3; n++)
+                {
+                    int len = Piece(b, p);
+                    if (len == 0) break;
+                    int kind = b[p + 1] & 0xFE | (b[p + 2] & 0x0C) << 8; // version, layer and rate stay the same
+                    if (n == 0) first = kind; else if (kind != first) break;
+                    p += len;
+                }
+                if (n == 3) return true;
+            }
+            return false;
+        }
+
+        static readonly int[][] Rates = {
+            new[] { 0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448 }, // version 1: layers 1, 2 and 3
+            new[] { 0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384 },
+            new[] { 0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320 },
+            new[] { 0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256 },    // version 2 and 2.5: layer 1, and the others
+            new[] { 0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160 } };
+
+        /// How long the piece of mp3 that starts there is; 0 if none does.
+        static int Piece(byte[] b, long at)
+        {
+            if (at + 4 > b.Length || b[at] != 0xFF || (b[at + 1] & 0xE0) != 0xE0) return 0;
+            int version = b[at + 1] >> 3 & 3, layer = 4 - (b[at + 1] >> 1 & 3), speed = b[at + 2] >> 4, rate = b[at + 2] >> 2 & 3, pad = b[at + 2] >> 1 & 1;
+            if (version == 1 || layer == 4 || speed == 0 || speed == 15 || rate == 3) return 0;
+            int hz = new[] { 44100, 48000, 32000 }[rate] >> (version == 3 ? 0 : version == 2 ? 1 : 2);
+            int bits = 1000 * Rates[version == 3 ? layer - 1 : layer == 1 ? 3 : 4][speed];
+            return layer == 1 ? (12 * bits / hz + pad) * 4 : (layer == 3 && version != 3 ? 72 : 144) * bits / hz + pad;
         }
 
         static bool Is(byte[] b, int at, string s)
@@ -275,10 +339,13 @@ namespace PartySoundboard
         readonly IntPtr[] buffers = new IntPtr[Buffers]; // each a header with its samples behind it
         readonly List<short> samples = new List<short>();
         IntPtr mic;
+        /// Tests: records nothing, but as if there were a microphone.
+        public static bool Pretend;
+        bool pretends;
         int next;
         DateTime heard; // when something last arrived
 
-        public bool On { get { return mic != IntPtr.Zero; } }
+        public bool On { get { return pretends || mic != IntPtr.Zero; } }
         public double Seconds { get { return samples.Count / (double)Rate; } }
         /// The loudest of the last tenth of a second, 0 to 1.
         public double Level { get; private set; }
@@ -294,6 +361,7 @@ namespace PartySoundboard
             Lost = false;
             next = 0;
             heard = DateTime.UtcNow;
+            if (Pretend) { pretends = true; return null; }
             var f = new WaveFormat { Tag = 1, Channels = 1, PerSecond = Rate, BytesPerSecond = Rate * 2, Align = 2, Bits = 16 };
             int e = waveInOpen(out mic, 0xFFFFFFFF, ref f, IntPtr.Zero, IntPtr.Zero, 0); // the default one
             if (e != 0) { mic = IntPtr.Zero; return Why(e); }
@@ -320,6 +388,7 @@ namespace PartySoundboard
         /// Collects what was recorded since the last time.
         public void Take()
         {
+            if (pretends) return;
             for (int n = 0; n < Buffers && On && !Lost; n++)
             {
                 if (!Collect()) break;
@@ -347,7 +416,7 @@ namespace PartySoundboard
         /// Closes the microphone. Everything it recorded; nothing if it didn't.
         public short[] Stop()
         {
-            if (!On) return new short[0];
+            if (!On || pretends) { pretends = false; return new short[0]; }
             waveInReset(mic); // hands back every buffer, also the one it was filling
             for (int i = 0; i < Buffers; i++)
             {

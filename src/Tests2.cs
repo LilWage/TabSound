@@ -128,7 +128,14 @@ namespace PartySoundboard
             Ok("wav", SoundFormat.Of(wav) == "wav");
             var odd = (byte[])wav.Clone(); odd[20] = 0x55; Ok("wav with something else inside", SoundFormat.Of(odd) == null);
             Func<string, byte[]> fake = s => Encoding.ASCII.GetBytes(s).Concat(new byte[100]).ToArray();
-            Ok("mp3", SoundFormat.Of(fake("ID3")) == "mp3" && SoundFormat.Of(new byte[] { 0xFF, 0xFB, 0x90, 0 }.Concat(new byte[100]).ToArray()) == "mp3");
+            byte[] piece = new byte[] { 0xFF, 0xFB, 0x90, 0 }.Concat(new byte[413]).ToArray(), song = piece.Concat(piece).Concat(piece).Concat(piece).ToArray(); // 128 kbit/s, 44.1 kHz: 417 bytes each
+            Func<int, byte[]> notes = n => new byte[] { (byte)'I', (byte)'D', (byte)'3', 3, 0, 0, 0, 0, (byte)(n >> 7), (byte)(n & 127) }.Concat(Enumerable.Repeat((byte)7, n)).ToArray();
+            Ok("mp3", SoundFormat.Of(song) == "mp3"); Ok("mp3 with notes about the song", SoundFormat.Of(notes(300).Concat(song).ToArray()) == "mp3" && SoundFormat.Of(notes(300).Concat(notes(20)).Concat(new byte[2000]).Concat(song).ToArray()) == "mp3");
+            var low = new byte[] { 0xFF, 0xF3, 0x40, 0xC0 }.Concat(new byte[100]).ToArray(); Ok("mp3 at 22 kHz", SoundFormat.Of(low.Concat(low).Concat(low).ToArray()) == "mp3");
+            Ok("only looks like mp3", SoundFormat.Of(fake("ID3")) == null && SoundFormat.Of(piece) == null && SoundFormat.Of(new byte[10].Concat(song).ToArray()) == null && SoundFormat.Of(notes(300).Concat(new byte[9000]).ToArray()) == null && SoundFormat.Of(new byte[] { (byte)'I', (byte)'D', (byte)'3', 3, 0, 0, 127, 127, 127, 127 }.Concat(song).ToArray()) == null);
+            Func<int, int, byte[]> wide = (tag, tail) => Encoding.ASCII.GetBytes("RIFF....WAVEfmt ").Concat(BitConverter.GetBytes(40)).Concat(new byte[] { 0xFE, 0xFF, 1, 0, 0x44, 0xAC, 0, 0, 0x88, 0x58, 1, 0, 2, 0, 16, 0, 22, 0, 16, 0, 4, 0, 0, 0, (byte)tag, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, (byte)tail }).Concat(Encoding.ASCII.GetBytes("data")).Concat(BitConverter.GetBytes(200)).Concat(new byte[200]).ToArray();
+            Ok("wav, spelled out: samples or not", SoundFormat.Of(wide(1, 0x71)) == "wav" && SoundFormat.Of(wide(3, 0x71)) == "wav" && SoundFormat.Of(wide(0x55, 0x71)) == null && SoundFormat.Of(wide(1, 0x72)) == null);
+            Ok("wav that says it twice", SoundFormat.Of(wav.Take(36).Concat(wav.Skip(12).Take(24)).Concat(wav.Skip(36)).ToArray()) == null); var none = (byte[])wav.Clone(); none[22] = 0; Ok("wav without channels", SoundFormat.Of(none) == null);
             Ok("m4a: Windows' player can't", SoundFormat.Of(fake("\0\0\0\u0020ftypM4A ")) == null);
             foreach (var s in new[] { "MZ", "PK", "<html>", "#EXTM3U\nhttp://x", "RIFF....AVI ", "OggS", "[playlist]" }) Ok("not a sound: " + s.Substring(0, 2), SoundFormat.Of(fake(s)) == null);
             Ok("not a sound: wma", SoundFormat.Of(new byte[] { 0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11 }.Concat(new byte[100]).ToArray()) == null && SoundFormat.Of(new byte[3]) == null && SoundFormat.Of(null) == null);
@@ -753,7 +760,24 @@ namespace PartySoundboard
             Wait(() => cy.Net.Friends().Count > 0, 25000); int h0 = ann.Box.Count; cy.Net.Play(); Ok("and hears them", Wait(() => ann.Box.Count > h0, 5000));
             string id = "00000000000000cc"; Action<string> toBen = x => ben.Net.FromRelay(room.Topic, Convert.ToBase64String(seal(x)));
             toBen("ALSO|" + id + "|Late|-|-|" + Net.NowS()); bool there = ben.Net.Friends().Any(f => f.Name == "Late"); toBen("BYE|" + id + "|" + Net.NowS()); toBen("ALSO|" + id + "|Late|-|-|" + Net.NowS()); Ok("a late message doesn't bring anyone back", there && !ben.Net.Friends().Any(f => f.Name == "Late"));
-            foreach (var q in new[] { ann, ben, cy }) q.Net.Dispose(); relay.Stop();
+
+            // directly, nobody can be put out of the room or be made to look old, and nothing recorded earlier works again
+            var dan = new Giver("Dan", FakeRelay.Url, false); var eve = new Giver("Eve", FakeRelay.Url, false); var circle = new Room(Room.NewCode()); dan.Net.Join(circle); eve.Net.Join(new Room(circle.Code)); Ok("two friends, directly", Wait(() => dan.Box.Sees(1, true) && eve.Box.Sees(1, true), 20000));
+            Action<string> toDan = x => { using (var udp = new System.Net.Sockets.UdpClient()) { var b = Encoding.ASCII.GetBytes("TS1").Concat(circle.Seal(Encoding.UTF8.GetBytes(x))).ToArray(); udp.Send(b, b.Length, new IPEndPoint(IPAddress.Loopback, dan.Net.Port)); Thread.Sleep(150); } };
+            toDan("BYE|" + eve.Net.Id + "|" + Net.NowS()); Ok("a goodbye that didn't come through the relay", dan.Box.Sees(1, true));
+            foreach (string far in new[] { long.MaxValue.ToString(), "900000000000", "-5" }) toDan("HI|" + eve.Net.Id + "|Forged|" + far + "|0|0||" + Net.NowS()); Ok("a clock that can't be: " + dan.Net.Friends()[0].Name, dan.Net.Friends().Count == 1 && dan.Net.Friends()[0].Name == "Eve");
+            toDan("HI|00000000000000dd|Ghost|5000|0|0||" + (Net.NowS() - 900)); Ok("a hello recorded earlier", dan.Net.Friends().Count == 1); toDan("HI|00000000000000dd|Older|5000|0|0"); Ok("older versions don't say when", dan.Net.Friends().Any(x => x.Name == "Older")); toDan("HI|00000000000000de|Newer|5000|0|0||" + Net.NowS()); Ok("newer ones do", dan.Net.Friends().Any(x => x.Name == "Newer"));
+
+            // someone who asks for the same files all the time
+            var many = Enumerable.Range(0, 12).Select(i => dan.Add("s" + i, Tone(300 + 50 * i, 100))).ToArray(); dan.Net.SetMine(many); relay.Settled(dan.Box, eve.Box); dan.Net.RetryMs = 100; m0 = relay.Messages;
+            for (int i = 0; i < 40; i++) { dan.Net.FromRelay(circle.Topic, Convert.ToBase64String(circle.Seal(Encoding.UTF8.GetBytes("WANT|00000000000000dd|Greedy|" + Net.NowS() + "|" + dan.Net.Id + "|" + string.Join(",", many.Select(x => x.Hash)) + "|lost")))); Thread.Sleep(50); }
+            Thread.Sleep(1000); Ok("asked for 480 files: " + (relay.Messages - m0) + " messages", relay.Messages - m0 >= 12 && relay.Messages - m0 <= 22);
+
+            // "I'm here" fails once: said again, and friends see each circle
+            var fin = new Giver("Fin", FakeRelay.Url, true); var gil = new Giver("Gil", FakeRelay.Url, true); var third = new Room(Room.NewCode()); fin.Net.AgainMs = 1500; gil.Net.Join(third); relay.Settled(gil.Box); foreach (var q in new[] { dan, eve }) q.Net.Dispose(); Thread.Sleep(1500);
+            relay.Broken = 1; fin.Net.Join(new Room(third.Code)); Ok("the first hello fails", Wait(() => fin.Box.Said.Any(x => x.StartsWith("The relay can't be reached")), 10000) && gil.Net.Friends().Count == 0);
+            Ok("and is said again", Wait(() => fin.Net.Friends().Count == 1 && gil.Net.Friends().Count == 1, 15000)); relay.Settled(fin.Box, gil.Box); m0 = relay.Messages; Thread.Sleep(4000); Ok("only until it works", relay.Messages == m0);
+            foreach (var q in new[] { ann, ben, cy, fin, gil }) q.Net.Dispose(); relay.Stop();
         }
 
         // ---- the windows, shown for real (on a hidden desktop)
@@ -823,6 +847,46 @@ namespace PartySoundboard
             }
         }
 
+        /// The window in a room with three friends, without sounds: also where there is no sound card.
+        static void WindowChecks()
+        {
+            string data = Temp("window"); Environment.SetEnvironmentVariable("PARTYSOUNDBOARD_DATA", data); const string code = "K7Q2-M9XD-4PTW"; var friends = new List<Giver>();
+            try
+            {
+                File.WriteAllText(Path.Combine(data, "PartySoundboard.ini"), "name=Ann\r\nvolume=0"); var f = new MainForm(new[] { "--local" }); f.Show(); PumpFor(200); f.JoinRoom(new Room(code)); var w = f.SoundsForm;
+                Func<Form, string, Control> find = (form, text) => All(form).First(c => c.Text == text);
+                for (int i = 0; i < 3; i++) { var g = new Giver("Friend " + i, "memory", i == 2); friends.Add(g); g.Net.Join(new Room(code)); }
+                Ok("window: three friends", PumpUntil(() => f.List.Rows.Length == 4 && friends[0].Net.Friends().Count == 3, 10000)); string places = Places(f); Action<string> still = what => { Ok("nothing moved: " + what, Places(f) == places); foreach (var t in TooLong(f).Concat(Covered(f))) Ok("text fits (" + what + "): " + t, false); };
+                // a new match, with the button and with its key
+                Control reset = find(f, "New match"), mkey = find(f, "Set a hotkey"); friends[1].Net.Play(); Func<int, int, string> cellOf = (row, col) => f.List.Rows[row][col];
+                Ok("both counters show", PumpUntil(() => f.List.Rows.Skip(1).Any(r => r[2] == "1" && r[4] == "1"), 5000)); Press(f, reset);
+                Ok("the button: " + f.StatusText, PumpUntil(() => f.List.Rows.All(r => r[4] == "0") && f.List.Rows.Any(r => r[2] == "1") && f.StatusText == "New match: everyone starts at 0.", 5000)); still("new match");
+                Press(f, mkey); Ok("waits for its key", mkey.Text == "Press keys…"); Type(f, 0x4D); Ok("a plain letter for it: " + f.StatusText, mkey.Text == "Press keys…" && f.StatusText.StartsWith("Hold Ctrl")); Type(f, 0x09); Ok("Tab for it: " + f.StatusText, f.StatusText.StartsWith("Tab plays"));
+                Type(f, 0x78, 0x11); Ok("ctrl+F9: " + f.StatusText, mkey.Text == "Ctrl+F9" && f.MatchKey.Name == "Ctrl+F9" && Settings.Load().MatchKey == f.MatchKey.Save()); foreach (var t in TooLong(f).Concat(Covered(f))) Ok("the key for a match: " + t, false);
+                f.Press(Combo.Tab); PumpUntil(() => cellOf(0, 4) == "1", 3000); PumpFor(1100); f.Press(f.MatchKey); Ok("the key starts one", PumpUntil(() => cellOf(0, 4) == "0" && cellOf(0, 2) == "1", 3000) && f.Network.Presses == 1);
+                Ok("not for a sound as well: " + w.StatusText, !w.SetKey(0, f.MatchKey) && w.StatusText == "Ctrl+F9 already starts a new match."); Press(f, mkey); Type(f, 0x1B); Ok("esc keeps it", mkey.Text == "Ctrl+F9");
+                Press(f, mkey); Type(f, 0x2E); Ok("del removes it", mkey.Text == "Set a hotkey" && f.MatchKey.IsNone && Settings.Load().MatchKey == ""); still("no key for a match");
+                friends[2].Net.Join(new Room(code), true); Ok("the creator is here: no button", PumpUntil(() => !f.Network.CanReset, 8000) && PumpUntil(() => !reset.Visible && !mkey.Visible, 3000)); friends[2].Net.Join(new Room(code)); Ok("and back", PumpUntil(() => reset.Visible && f.List.Rows.Length == 4, 8000)); still("creator gone");
+                // Enter held down on the button
+                int p0 = f.Network.Presses; var all = All(f).First(c => c.AccessibleName == "Play your Tab sound for everyone"); for (int i = 0; i < 6; i++) Press(f, all); Ok("many clicks at once are one: " + (f.Network.Presses - p0), f.Network.Presses == p0 + 1); PumpFor(500); Press(f, all); Ok("the next one counts", f.Network.Presses == p0 + 2); int p1 = p0 + 2;
+                // the code: dots until it is clicked
+                Control dots = find(f, MainForm.Dots), fresh = All(f).First(c => c.AccessibleName == "New room code"); Ok("the code is hidden", !All(f).Any(c => c.Text == code)); SendMessageW(dots.Handle, 0x201, (IntPtr)1, (IntPtr)0x50005); SendMessageW(dots.Handle, 0x202, IntPtr.Zero, (IntPtr)0x50005); PumpFor(30); Ok("a click shows it", dots.Text == code); still("code shown");
+                Press(f, fresh); Ok("asks first: " + f.StatusText, f.Network.Room.Code == code && f.StatusText.StartsWith("Get a new code?")); Press(f, fresh); string next = f.Network.Room.Code; Ok("a new code: " + f.StatusText, next != code && Room.Normalize(next) == next && dots.Text == MainForm.Dots && f.StatusText.StartsWith("New code.") && Settings.Load().LastCode == next); Ok("made here, without its code", Settings.Load().Made.SequenceEqual(new[] { new Room(next).Topic }));
+                PumpFor(1500); Ok("nobody follows by themselves", f.Network.Friends().Count == 0 && friends[0].Net.Friends().All(x => x.Name != "Ann")); still("new code"); friends[0].Net.Join(new Room(next)); Ok("a friend with the new code does", PumpUntil(() => f.List.Rows.Any(r => r[0].EndsWith("Friend 0")), 8000));
+                friends[0].Net.Join(new Room(code)); f.JoinRoom(new Room(code)); Ok("back in the first room", PumpUntil(() => f.List.Rows.Length == 4 && friends[0].Net.Friends().Count == 3, 10000));
+                // the microphone closes with its page, and when the window goes into the tray
+                Recorder.Pretend = true; Action record = () => { f.ShowPage(1); PumpFor(30); Press(w, find(w, "Record")); Ok("records", w.IsRecording); };
+                record(); f.ShowPage(0); Ok("another page: " + f.StatusText, !w.IsRecording && f.StatusText.StartsWith("The recording was thrown away") && f.Bindings.All(b => b.Sound == null)); record(); f.ShowPage(1); Ok("the same page: goes on", w.IsRecording);
+                var tray = All(f).OfType<CheckBox>().First(c => c.Text == "Closing hides it in the tray"); tray.Checked = true; f.Close(); Ok("into the tray", !f.IsDisposed && !f.Visible && !w.IsRecording); f.ShowUp(); tray.Checked = false; Recorder.Pretend = false; f.ShowPage(0); PumpFor(100); still("recorded");
+                // Windows wants to shut down, and another program says no
+                FormClosingEventHandler no2 = (s, e) => e.Cancel = true; f.FormClosing += no2; f.Close(); PumpFor(100); Ok("a cancelled shutdown changes nothing", !f.IsDisposed && f.Visible && f.Network.Room != null && f.Network.Friends().Count == 3); f.FormClosing -= no2;
+                int heard = friends[0].Box.Count; PumpFor(450); f.Press(Combo.Tab); p1++; Ok("friends still hear it", PumpUntil(() => friends[0].Box.Count == heard + 1, 5000)); PumpFor(500);
+                f.Close(); PumpFor(50); Ok("closed", f.IsDisposed);
+            }
+            catch (Exception ex) { Ok("the window went through: " + ex, false); }
+            finally { Recorder.Pretend = false; foreach (var g in friends) g.Net.Dispose(); Environment.SetEnvironmentVariable("PARTYSOUNDBOARD_DATA", null); }
+        }
+
         static int UiTests(string report, string pictures)
         {
             Application.EnableVisualStyles();
@@ -861,17 +925,6 @@ namespace PartySoundboard
                 }
                 still("scrolled"); foreach (var g in friends.Skip(3)) g.Net.Leave(0); Ok("friends leave", PumpUntil(() => f.List.Rows.Length == 4, 5000) && f.List.TopRow == 0); still("left");
 
-                // a new match, with the button and with its key
-                Control reset = find(f, "New match"), mkey = find(f, "Set a hotkey"); friends[1].Net.Play(); Func<int, int, string> cellOf = (row, col) => f.List.Rows[row][col];
-                Ok("both counters show", PumpUntil(() => f.List.Rows.Skip(1).Any(r => r[2] == "1" && r[4] == "1"), 5000)); Press(f, reset);
-                Ok("the button: " + f.StatusText, PumpUntil(() => f.List.Rows.All(r => r[4] == "0") && f.List.Rows.Any(r => r[2] == "1") && f.StatusText == "New match: everyone starts at 0.", 5000)); still("new match");
-                Press(f, mkey); Ok("waits for its key", mkey.Text == "Press keys…"); Type(f, 0x4D); Ok("a plain letter for it: " + f.StatusText, mkey.Text == "Press keys…" && f.StatusText.StartsWith("Hold Ctrl")); Type(f, 0x09); Ok("Tab for it: " + f.StatusText, f.StatusText.StartsWith("Tab plays"));
-                Type(f, 0x78, 0x11); Ok("ctrl+F9: " + f.StatusText, mkey.Text == "Ctrl+F9" && f.MatchKey.Name == "Ctrl+F9" && Settings.Load().MatchKey == f.MatchKey.Save()); foreach (var t in TooLong(f).Concat(Covered(f))) Ok("the key for a match: " + t, false);
-                f.Press(Combo.Tab); PumpUntil(() => cellOf(0, 4) == "1", 3000); PumpFor(1100); f.Press(f.MatchKey); Ok("the key starts one", PumpUntil(() => cellOf(0, 4) == "0" && cellOf(0, 2) == "1", 3000) && f.Network.Presses == 1);
-                Ok("not for a sound as well: " + w.StatusText, !w.SetKey(0, f.MatchKey) && w.StatusText == "Ctrl+F9 already starts a new match."); Press(f, mkey); Type(f, 0x1B); Ok("esc keeps it", mkey.Text == "Ctrl+F9");
-                Press(f, mkey); Type(f, 0x2E); Ok("del removes it", mkey.Text == "Set a hotkey" && f.MatchKey.IsNone && Settings.Load().MatchKey == ""); still("no key for a match"); int own0 = f.Network.Presses;
-                friends[2].Net.Join(new Room(code), true); Ok("the creator is here: no button", PumpUntil(() => !f.Network.CanReset, 8000) && PumpUntil(() => !reset.Visible && !mkey.Visible, 3000)); friends[2].Net.Join(new Room(code)); Ok("and back", PumpUntil(() => reset.Visible && f.List.Rows.Length == 4, 8000)); still("creator gone");
-
                 // a friend's sounds
                 var ben = friends[0]; byte[] b1 = Tone(350, 1500), b2 = Tone(450, 1500); var s1 = ben.Add("air horn", b1); var s2 = ben.Add(new string('W', 24), b2);
                 using (var a = Shot(f))
@@ -907,7 +960,7 @@ namespace PartySoundboard
                 w.Drop(new[] { bruh }, 1); Ok("dropped on a row", cell(1, 1).Text == "bruh");
                 w.Drop(Enumerable.Range(0, 12).Select(i => file(i == 0 ? new string('W', 40) : "more " + i, 900 + i)).ToArray(), -1); Ok("dropped many: " + w.StatusText, f.Bindings.All(b => b.Sound != null) && w.StatusText == "All 10 rows are full. 4 left out."); still("full");
                 w.Drop(new[] { Path.Combine(data, "PartySoundboard.ini") }, 9); Ok("dropped rubbish: " + w.StatusText, w.StatusText == "That file has no sound that can be read."); still("rubbish");
-                Press(w, cell(0, 2)); Ok("▶ plays it here", PumpUntil(() => Sound.Current == f.Bindings[0].Sound.Path, 2000) && f.Network.Presses == own0);
+                Press(w, cell(0, 2)); Ok("▶ plays it here", PumpUntil(() => Sound.Current == f.Bindings[0].Sound.Path, 2000) && f.Network.Presses == 0);
                 Ok("friends are told", PumpUntil(() => ben.From("Ann").Length == 5, 8000) && ben.From("Ann").Any(x => x.Title == "my horn"));
                 int before = ben.Box.Count; f.Press(new Combo(1, 0x31)); Ok("my key", PumpUntil(() => ben.Box.Count == before + 1 && ben.Box.Last != null && ben.Box.Last.Title == "my horn", 5000) && Sound.Current == f.Bindings[0].Sound.Path && f.StatusText == "You played my horn.");
                 ben.Net.Want(ben.From("Ann").First(x => x.Title == "my horn"), ben.Id("Ann")); Ok("and a friend can have it", PumpUntil(() => ben.Got.Any(x => x.Key.Title == "my horn" && x.Value != null && x.Value.SequenceEqual(File.ReadAllBytes(horn))), 10000));
@@ -941,7 +994,7 @@ namespace PartySoundboard
                 using (var low = new Form { ClientSize = new Size(420, 636), FormBorderStyle = FormBorderStyle.FixedSingle }) { var b = new Button { Bounds = new Rectangle(256, 596, 76, 28) }; low.Controls.Add(b); Look.Fit(low, 600); low.Show(); PumpFor(50); low.ScrollControlIntoView(b); Ok("a low screen: everything can be reached", low.Height <= 600 && low.ClientRectangle.Contains(b.Bounds) && !low.HorizontalScroll.Visible); }
                 string keys = string.Join(" ", f.Bindings.Select(b => b.Key.Save() + (b.Sound == null ? "" : b.Sound.Ref.Hash)));
                 // leaving, joining, hiding
-                f.LeaveRoom(); PumpFor(200); still("left the room"); f.CreateRoom(); string made = f.Network.Room.Code; Ok("a room made here is remembered", Settings.Load().Made.SequenceEqual(new[] { made }) && !File.ReadAllText(Path.Combine(data, "PartySoundboard.ini")).Contains(made)); f.LeaveRoom();
+                f.LeaveRoom(); PumpFor(200); still("left the room"); f.CreateRoom(); string made = f.Network.Room.Code; Ok("a room made here is remembered", Settings.Load().Made.SequenceEqual(new[] { new Room(made).Topic }) && !File.ReadAllText(Path.Combine(data, "PartySoundboard.ini")).Contains(made)); f.LeaveRoom();
                 f.JoinRoom(new Room(code)); PumpUntil(() => f.List.Rows.Length == 4, 8000); still("joined again");
                 foreach (var c in All(f).OfType<CheckBox>().ToArray()) { c.Checked = !c.Checked; PumpFor(100); still(c.Text); c.Checked = !c.Checked; PumpFor(100); }
                 foreach (var v in new[] { 0, 7, 100, 0 }) { All(f).OfType<Slider>().Single().Value = v; PumpFor(20); still("volume " + v); }
@@ -975,7 +1028,7 @@ namespace PartySoundboard
                 Ok("the new one opens " + round, Wait(() => { w = FindWindowW(null, "PartySoundboard"); return w != IntPtr.Zero && IsWindowVisible(w); }, 8000));
                 uint id; GetWindowThreadProcessId(w, out id); var n = System.Diagnostics.Process.GetProcessById((int)id);
                 Ok("under its new name " + round, string.Equals(n.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase) && (round == 0 || File.GetLastWriteTimeUtc(exe) == stamp));
-                Ok("in the same room " + round, Wait(() => Label(w, code), 4000));
+                Ok("in the same room " + round, Wait(() => Label(w, MainForm.Dots), 4000));
                 PostMessageW(w, 0x112, (IntPtr)0xF060, IntPtr.Zero); Ok("closes " + round, n.WaitForExit(6000)); if (!n.HasExited) n.Kill();
                 var q = Settings.Load(); Ok("settings " + round, q.Name == "Zoë" && q.Volume == 0 && q.Hide && !q.Tray && !q.TabOn && q.LastCode == code);
             }

@@ -37,12 +37,17 @@ namespace PartySoundboard
         readonly Dictionary<string, Link> uploads = new Dictionary<string, Link>();  // where ours are
         readonly Dictionary<string, DateTime> served = new Dictionary<string, DateTime>();
         readonly HashSet<string> uploading = new HashSet<string>();
+        // each file that is handed out costs a relay message: twenty at once and then one every three minutes, so nobody
+        // in the room can use up all of today's
+        const int MostServes = 20;
+        double serves = MostServes;
+        long servesAt;
         SoundRef[] mine = new SoundRef[0];
         string picture = ""; // the hash of our own picture
         readonly Queue<DateTime> pictureAsks = new Queue<DateTime>();
         public int PicturesAnHour = 20; // each request can cost a relay message, and friends could change theirs all the time
         DateTime mineChanged = DateTime.MinValue;
-        public int RetryMs = 25000, ForgetAge = 60; // seconds before a file is sent anew because someone couldn't get it
+        public int RetryMs = 25000, ForgetAge = 600; // seconds before a file is sent anew because someone couldn't get it
 
         /// A file that was accepted is here; null if it couldn't be had.
         public event Action<SoundRef, byte[]> Arrived;
@@ -180,6 +185,11 @@ namespace PartySoundboard
                     if (!SoundRef.IsHash(h) || (h != picture && !mine.Any(x => x.Hash == h))) continue;
                     DateTime last;
                     if (served.TryGetValue(h, out last) && (DateTime.UtcNow - last).TotalMilliseconds < RetryMs / 5) continue; // the same request, or several at once
+                    long t = NowMs();
+                    serves = Math.Min(MostServes, serves + (t - servesAt) / 180000.0);
+                    servesAt = t;
+                    if (serves < 1) return; // they ask again later
+                    serves--;
                     served[h] = DateTime.UtcNow;
                     Link l;
                     if (p.Length > 6 && p[6] == "lost" && uploads.TryGetValue(h, out l) && (DateTime.UtcNow - l.Since).TotalSeconds >= ForgetAge) uploads.Remove(h);

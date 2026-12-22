@@ -29,7 +29,7 @@ namespace PartySoundboard
             readonly Dictionary<string, byte[]> files = new Dictionary<string, byte[]>();
             public string Put(byte[] b) { lock (files) { string n = "file" + files.Count + ".bin"; files[n] = b; Stored.Add(b); return n; } }
             public void Lose() { lock (files) foreach (var k in files.Keys.ToArray()) files[k] = null; }
-            public bool Down; public int SlowMs;
+            public bool Down; public int SlowMs, Broken; // Broken: so many messages fail
             public void Cut() { Down = true; lock (lines) { foreach (var r in lines) try { r.Abort(); } catch (Exception) { } lines.Clear(); } }
             public bool Short;                                 // too fast, but not used up
             public DateTime Reset = DateTime.UtcNow;
@@ -81,6 +81,7 @@ namespace PartySoundboard
                     lock (lines) { Messages++; Tell("{\"id\":\"m" + ++next + "\",\"event\":\"message\",\"message\":\"" + c.Request.Headers["X-Message"] + "\"," + att + "}\n"); }
                     return;
                 }
+                if (c.Request.HttpMethod == "POST" && Interlocked.Decrement(ref Broken) >= 0) { c.Response.StatusCode = 500; c.Response.Close(); return; }
                 if (c.Request.HttpMethod == "POST" && (Short || Interlocked.Decrement(ref Left) < 0))
                 {
                     string no = new StreamReader(c.Request.InputStream).ReadToEnd(); lock (lines) RefusedText.Add(no);
@@ -161,8 +162,9 @@ namespace PartySoundboard
             Ok("opens", Wait(() => { w = FindWindowW(null, "PartySoundboard"); return w != IntPtr.Zero && IsWindowVisible(w); }, 8000));
             Func<string, IntPtr> button = t => Find(w, t, "BUTTON");
             PostMessageW(button("Settings"), 0xF5, IntPtr.Zero, IntPtr.Zero); Thread.Sleep(300); // the page with the updates
-            PostMessageW(button("Check for updates"), 0xF5, IntPtr.Zero, IntPtr.Zero); // a click; the checksum is wrong
+            PostMessageW(button("Check for updates"), 0xF5, IntPtr.Zero, IntPtr.Zero);
             Ok("offers it", Wait(() => button("Update to v9.9") != IntPtr.Zero, 8000)); Thread.Sleep(1000);
+            Ok("and only offers it", !a.HasExited && button("Update to v9.9") != IntPtr.Zero); PostMessageW(button("Update to v9.9"), 0xF5, IntPtr.Zero, IntPtr.Zero); Thread.Sleep(2500); // the checksum is wrong
             Ok("a damaged download isn't installed", !a.HasExited && old.SequenceEqual(File.ReadAllBytes(exe)) && Directory.GetFiles(dir, "*.new").Length == 0);
             claim = sha;
             PostMessageW(button("Update to v9.9"), 0xF5, IntPtr.Zero, IntPtr.Zero);
@@ -170,7 +172,7 @@ namespace PartySoundboard
             Ok("the new one opens", Wait(() => { w = FindWindowW(null, "PartySoundboard"); return w != IntPtr.Zero && IsWindowVisible(w); }, 15000));
             uint id; GetWindowThreadProcessId(w, out id); var n = System.Diagnostics.Process.GetProcessById((int)id);
             Ok("it is the new program", !old.SequenceEqual(File.ReadAllBytes(exe)) && string.Equals(n.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase));
-            Ok("still in the room", Wait(() => Label(w, code), 4000));
+            Ok("still in the room", Wait(() => Label(w, MainForm.Dots), 4000));
             PostMessageW(button("Settings"), 0xF5, IntPtr.Zero, IntPtr.Zero); Thread.Sleep(300);
             PostMessageW(button("Check for updates"), 0xF5, IntPtr.Zero, IntPtr.Zero); Thread.Sleep(1500);
             Ok("and up to date", Label(w, "No update: you have the latest version, v9.9."));
@@ -271,6 +273,7 @@ namespace PartySoundboard
         {
             ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
             System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false); // labels are drawn as in the program
+            Net.SettleMs = 0;
             if (args.Length == 3 && args[0] == "window") return WindowTests(args[1], args[2]);
             if (args.Length == 4 && args[0] == "update") return UpdateTests(args[1], args[2], args[3]);
             if (args.Length == 3 && args[0] == "ui") return UiTests(args[1], args[2] == "-" ? null : args[2]);
@@ -291,7 +294,7 @@ namespace PartySoundboard
             Ok("rubbish", r.Open(new byte[3]) == null && r.Open(new byte[64]) == null && r.Open(null) == null);
             Ok("topic hides code", !r.Topic.ToUpper().Contains(codes[0].Replace("-", "")));
 
-            RecordChecks();
+            RecordChecks(); WindowChecks();
             // address lookup
             byte[] tx = Enumerable.Range(1, 12).Select(i => (byte)i).ToArray();
             byte[] resp = new byte[32]; resp[0] = 1; resp[1] = 1; resp[3] = 12; resp[4] = 0x21; resp[5] = 0x12; resp[6] = 0xA4; resp[7] = 0x42; Buffer.BlockCopy(tx, 0, resp, 8, 12);
@@ -355,6 +358,7 @@ namespace PartySoundboard
             string exe = Path.Combine(dir, "PartySoundboard.exe"); File.WriteAllText(exe, "old");
             Updater.Install(program, exe); Ok("installed", File.ReadAllBytes(exe).Length == 5000 && Directory.GetFiles(dir).Length == 2);
             Updater.Install(program, exe); Updater.CleanUp(exe); Ok("cleaned up", Directory.GetFiles(dir).Length == 1);
+            var named = new Release { Tag = "v9.9" }; Ok("only what the button says", Updater.Agreed("Update to v9.9", named) && !Updater.Agreed("Check for updates", named) && !Updater.Agreed("Update to v9.8", named));
             File.WriteAllText(exe, "old"); Directory.CreateDirectory(Path.Combine(dir, "PartySoundboard.old.exe")); // in the way
             bool threw = false; try { Updater.Install(program, exe); } catch (Exception) { threw = true; }
             Ok("a failed update changes nothing", threw && File.ReadAllText(exe) == "old" && Directory.GetFiles(dir).Length == 1);
@@ -421,6 +425,14 @@ namespace PartySoundboard
             foreach (var t in new[] { "RESET|00000000000000bb|Bad|" + Net.NowS() + "|1", "RESET|00000000000000bb|Bad|" + Net.NowS() + "|x", "RESET|00000000000000bb|Bad|" + Net.NowS() + "|" + (Net.NowS() + 99999), "RESET|00000000000000bb|Bad|" + (Net.NowS() - 900) + "|" + (Net.NowS() + 50), "RESET|00000000000000bb|Bad", "HERE|00000000000000bb|Bad|-|-|" + Net.NowS() + "|5|||9999999999999.-1.7", "HERE|00000000000000bb|Bad|-|-|" + Net.NowS() + "|5|||" + long.MaxValue + ".0.0" }) e1.Net.FromRelay(room2.Topic, sealed2(t));
             Ok("odd matches ignored", m1 == 1 && e1.Net.Match == 1); e1.Net.FromRelay(room2.Topic, sealed2("PLAY|00000000000000bb|Bad|6|" + Net.NowS())); Ok("an older version's presses count for the match too: " + match(e1, "Bad"), match(e1, "Bad") == 1 && count(e1, "Bad") == 6);
             e1.Net.Leave(500); Ok("everyone may again when the creator is gone", Wait(() => f1.Net.CanReset && h1.Net.CanReset, 5000)); Ok("not outside a room", !e1.Net.CanReset && !e1.Net.ResetMatch()); e1.Net.Join(new Room(room2.Code), true); i1.Net.Dispose(); Wait(() => e1.Net.Friends().Count == 3, 6000);
+            // right after coming in: the creator may be here, only not heard of yet
+            Net.SettleMs = 3000; g1.Net.Join(new Room(room2.Code)); Ok("not in the first seconds", g1.Net.Looking && !g1.Net.CanReset && !g1.Net.ResetMatch()); Ok("nor when the creator was found", Wait(() => !g1.Net.Looking, 5000) && !g1.Net.CanReset && g1.Net.Friends().Any(q => q.Owner));
+            e1.Net.Leave(500); Ok("but when there is none", Wait(() => g1.Net.CanReset, 5000)); Net.SettleMs = 0; e1.Net.Join(new Room(room2.Code), true); Ok("the creator is back", Wait(() => all4.All(q => q.Net.Friends().Count == 3) && !g1.Net.CanReset, 8000));
+            // a press that is overtaken by a new match, and news of a match by way of someone else
+            Func<string, string> from2 = t => Convert.ToBase64String(room2.Seal(Encoding.UTF8.GetBytes(t))); string cc = "00000000000000cc"; Action<string> toEve = t => e1.Net.FromRelay(room2.Topic, from2(t)); long m2 = Net.NowS() - 100;
+            toEve("HERE|" + cc + "|Kim|-|-|" + Net.NowS() + "|4|||" + m2 + ".1.0"); e1.Net.ResetMatch(); toEve("PLAY|" + cc + "|Kim|5|" + Net.NowS() + "||" + m2 + ".1.0"); Ok("pressed before it: not in this match", match(e1, "Kim") == 0 && count(e1, "Kim") == 5);
+            lock (started) started.Clear(); e1.Net.Play(); int mine2 = e1.Net.Match; toEve("PLAY|" + cc + "|Kim|7|" + Net.NowS() + "||" + (Net.NowS() + 500) + ".6.0"); Ok("a match we didn't hear of: says so", mine2 == 1 && e1.Net.Match == 0 && match(e1, "Kim") == 1 && started.Contains("Eve  False"));
+            Ok("everyone hears of it that way", Wait(() => f1.Net.Match == 0 && match(f1, "Eve") == 0, 8000)); toEve("BYE|" + cc + "|" + Net.NowS());
             // hiding the address in the middle of it: nobody disappears, no extra lines, few messages
             var relay = new FakeRelay(); var room3 = new Room(Room.NewCode());
             var me = new Box("Me", FakeRelay.Url, true, false); var pal = new Box("Pal", FakeRelay.Url, true, false); var third = new Box("Tia", FakeRelay.Url, true, false);
@@ -480,6 +492,7 @@ namespace PartySoundboard
             me.Net.Play(); Ok("too fast: says so", Wait(() => me.Said.Count == 1 && me.Said[0].StartsWith("Too fast"), 4000) && me.Net.RelayBack == null);
             Thread.Sleep(450); me.Net.Play(); Thread.Sleep(300); var no4 = relay.RefusedIn(room4).Skip(refused).ToArray(); int mine4 = no4.Count(z => z.Split('|')[1] == me.Net.Id); // (an answer of somebody else may still be on its way)
             if (no4.Length > mine4) Console.WriteLine("  also refused: " + string.Join(" / ", no4.Where(z => z.Split('|')[1] != me.Net.Id))); Ok("too fast: waits " + mine4, mine4 == 1);
+            me.Net.ResetMatch(); Ok("too fast: some friends have to wait for the new match", me.Net.SomeWait && pal.Net.Friends().First(q => q.Name == "Me").Match > 0); relay.Short = false; Ok("and hear of it later", Wait(() => pal.Net.Friends().First(q => q.Name == "Me").Match == 0 && pal.Net.Match == 0, 20000));
             relay.Short = false; int palN = pal.Count; bool goesOn = false;
             for (int i = 0; i < 24 && !goesOn; i++) { me.Net.Play(); goesOn = Wait(() => pal.Count > palN, 500); }
             Ok("too fast: goes on", goesOn);
@@ -487,7 +500,7 @@ namespace PartySoundboard
             // what the window says fits into it
             // the line at the top is narrowest on the Room page in a room: 470 pixels, with room to spare
             using (var small = Look.Body(9.75f)) foreach (var t in new[] { "Today's relay messages are used up. Back at 18:26.", "Too fast for the relay. It is back in a few seconds.", "Only direct friends heard it. The relay is back at 18:26.", "No update: you have the latest version, v10.10.10.", "Connecting to your friends directly again.", "Hidden. Your presses go through the relay now.", "Couldn't ask GitHub for updates. Try again later.",
-                "Couldn't find this PC's address. The relay still works.", "The relay isn't answering. Trying again.", "The relay can't be reached. Trying again.", "The relay takes no more files for now. Try again later.", "The Tab sound is gone. Choose it again in Sounds.", "Your settings couldn't be read. Restart the app.", "Settings couldn't be saved: the file is in use.", "Only you heard that: nobody else is here.", "Only whoever made the room can start a new match.", "Press the key for a new match. Esc stops, Del removes it.", "Ctrl+Shift+Alt+Num 5 starts a new match, also in a game." })
+                "Couldn't find this PC's address. The relay still works.", "The relay isn't answering. Trying again.", "The relay can't be reached. Trying again.", "The relay takes no more files for now. Try again later.", "The Tab sound is gone. Choose it again in Sounds.", "Your settings couldn't be read. Restart the app.", "Settings couldn't be saved: the file is in use.", "Only you heard that: nobody else is here.", "Only whoever made the room can start a new match.", "Press the key for a new match. Esc stops, Del removes it.", "Ctrl+Shift+Alt+Num 5 starts a new match, also in a game.", "New match. Some friends hear of it when the relay is back.", "Still looking for whoever made the room. Try again in a moment.", "Get a new code? Friends have to join again. Click once more.", "New code. Click Copy and send it to your friends.", "The recording was thrown away, because you left the page.", "v10.10.10 is out. Click the button to install it." })
                 Ok("fits: " + t, System.Windows.Forms.TextRenderer.MeasureText(t, small).Width <= 440);
 
             // from an older version, without counts
