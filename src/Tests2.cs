@@ -847,6 +847,36 @@ namespace PartySoundboard
             }
         }
 
+        /// The window in a room with three friends, without sounds: also where there is no sound card.
+        static void WindowChecks()
+        {
+            string data = Temp("window"); Environment.SetEnvironmentVariable("PARTYSOUNDBOARD_DATA", data); const string code = "K7Q2-M9XD-4PTW"; var friends = new List<Giver>();
+            try
+            {
+                File.WriteAllText(Path.Combine(data, "PartySoundboard.ini"), "name=Ann\r\nvolume=0"); var f = new MainForm(new[] { "--local" }); f.Show(); PumpFor(200); f.JoinRoom(new Room(code)); var w = f.SoundsForm;
+                Func<Form, string, Control> find = (form, text) => All(form).First(c => c.Text == text);
+                for (int i = 0; i < 3; i++) { var g = new Giver("Friend " + i, "memory", i == 2); friends.Add(g); g.Net.Join(new Room(code)); }
+                Ok("window: three friends", PumpUntil(() => f.List.Rows.Length == 4 && friends[0].Net.Friends().Count == 3, 10000)); string places = Places(f); Action<string> still = what => { Ok("nothing moved: " + what, Places(f) == places); foreach (var t in TooLong(f).Concat(Covered(f))) Ok("text fits (" + what + "): " + t, false); };
+                // Enter held down on the button
+                int p0 = f.Network.Presses; var all = All(f).First(c => c.AccessibleName == "Play your Tab sound for everyone"); for (int i = 0; i < 6; i++) Press(f, all); Ok("many clicks at once are one: " + (f.Network.Presses - p0), f.Network.Presses == p0 + 1); PumpFor(500); Press(f, all); Ok("the next one counts", f.Network.Presses == p0 + 2); int p1 = p0 + 2;
+                // the code: dots until it is clicked
+                Control dots = find(f, MainForm.Dots), fresh = All(f).First(c => c.AccessibleName == "New room code"); Ok("the code is hidden", !All(f).Any(c => c.Text == code)); SendMessageW(dots.Handle, 0x201, (IntPtr)1, (IntPtr)0x50005); SendMessageW(dots.Handle, 0x202, IntPtr.Zero, (IntPtr)0x50005); PumpFor(30); Ok("a click shows it", dots.Text == code); still("code shown");
+                Press(f, fresh); Ok("asks first: " + f.StatusText, f.Network.Room.Code == code && f.StatusText.StartsWith("Get a new code?")); Press(f, fresh); string next = f.Network.Room.Code; Ok("a new code: " + f.StatusText, next != code && Room.Normalize(next) == next && dots.Text == MainForm.Dots && f.StatusText.StartsWith("New code.") && Settings.Load().LastCode == next);
+                PumpFor(1500); Ok("nobody follows by themselves", f.Network.Friends().Count == 0 && friends[0].Net.Friends().All(x => x.Name != "Ann")); still("new code"); friends[0].Net.Join(new Room(next)); Ok("a friend with the new code does", PumpUntil(() => f.List.Rows.Any(r => r[0].EndsWith("Friend 0")), 8000));
+                friends[0].Net.Join(new Room(code)); f.JoinRoom(new Room(code)); Ok("back in the first room", PumpUntil(() => f.List.Rows.Length == 4 && friends[0].Net.Friends().Count == 3, 10000));
+                // the microphone closes with its page, and when the window goes into the tray
+                Recorder.Pretend = true; Action record = () => { f.ShowPage(1); PumpFor(30); Press(w, find(w, "Record")); Ok("records", w.IsRecording); };
+                record(); f.ShowPage(0); Ok("another page: " + f.StatusText, !w.IsRecording && f.StatusText.StartsWith("The recording was thrown away") && f.Bindings.All(b => b.Sound == null)); record(); f.ShowPage(1); Ok("the same page: goes on", w.IsRecording);
+                var tray = All(f).OfType<CheckBox>().First(c => c.Text == "Closing hides it in the tray"); tray.Checked = true; f.Close(); Ok("into the tray", !f.IsDisposed && !f.Visible && !w.IsRecording); f.ShowUp(); tray.Checked = false; Recorder.Pretend = false; f.ShowPage(0); PumpFor(100); still("recorded");
+                // Windows wants to shut down, and another program says no
+                FormClosingEventHandler no2 = (s, e) => e.Cancel = true; f.FormClosing += no2; f.Close(); PumpFor(100); Ok("a cancelled shutdown changes nothing", !f.IsDisposed && f.Visible && f.Network.Room != null && f.Network.Friends().Count == 3); f.FormClosing -= no2;
+                int heard = friends[0].Box.Count; PumpFor(450); f.Press(Combo.Tab); p1++; Ok("friends still hear it", PumpUntil(() => friends[0].Box.Count == heard + 1, 5000)); PumpFor(500);
+                f.Close(); PumpFor(50); Ok("closed", f.IsDisposed);
+            }
+            catch (Exception ex) { Ok("the window went through: " + ex, false); }
+            finally { Recorder.Pretend = false; foreach (var g in friends) g.Net.Dispose(); Environment.SetEnvironmentVariable("PARTYSOUNDBOARD_DATA", null); }
+        }
+
         static int UiTests(string report, string pictures)
         {
             Application.EnableVisualStyles();
@@ -885,21 +915,6 @@ namespace PartySoundboard
                 }
                 still("scrolled"); foreach (var g in friends.Skip(3)) g.Net.Leave(0); Ok("friends leave", PumpUntil(() => f.List.Rows.Length == 4, 5000) && f.List.TopRow == 0); still("left");
 
-                // Enter held down on the button
-                int p0 = f.Network.Presses; var all = All(f).First(c => c.AccessibleName == "Play your Tab sound for everyone"); for (int i = 0; i < 6; i++) Press(f, all); Ok("many clicks at once are one: " + (f.Network.Presses - p0), f.Network.Presses == p0 + 1); PumpFor(500); Press(f, all); Ok("the next one counts", f.Network.Presses == p0 + 2); int p1 = p0 + 2;
-                // the code: dots until it is clicked
-                Control dots = find(f, MainForm.Dots), fresh = All(f).First(c => c.AccessibleName == "New room code"); Ok("the code is hidden", !All(f).Any(c => c.Text == code)); SendMessageW(dots.Handle, 0x201, (IntPtr)1, (IntPtr)0x50005); SendMessageW(dots.Handle, 0x202, IntPtr.Zero, (IntPtr)0x50005); PumpFor(30); Ok("a click shows it", dots.Text == code); still("code shown");
-                Press(f, fresh); Ok("asks first: " + f.StatusText, f.Network.Room.Code == code && f.StatusText.StartsWith("Get a new code?")); Press(f, fresh); string next = f.Network.Room.Code; Ok("a new code: " + f.StatusText, next != code && Room.Normalize(next) == next && dots.Text == MainForm.Dots && f.StatusText.StartsWith("New code.") && Settings.Load().LastCode == next);
-                PumpFor(1500); Ok("nobody follows by themselves", f.Network.Friends().Count == 0 && friends[0].Net.Friends().All(x => x.Name != "Ann")); still("new code"); friends[0].Net.Join(new Room(next)); Ok("a friend with the new code does", PumpUntil(() => f.List.Rows.Any(r => r[0].EndsWith("Friend 0")), 8000));
-                friends[0].Net.Join(new Room(code)); f.JoinRoom(new Room(code)); Ok("back in the first room", PumpUntil(() => f.List.Rows.Length == 4 && friends[0].Net.Friends().Count == 3, 10000));
-                // the microphone closes with its page, and when the window goes into the tray
-                Recorder.Pretend = true; Action record = () => { f.ShowPage(1); PumpFor(30); Press(w, find(w, "Record")); Ok("records", w.IsRecording); };
-                record(); f.ShowPage(0); Ok("another page: " + f.StatusText, !w.IsRecording && f.StatusText.StartsWith("The recording was thrown away") && f.Bindings.All(b => b.Sound == null)); record(); f.ShowPage(1); Ok("the same page: goes on", w.IsRecording);
-                var tray = All(f).OfType<CheckBox>().First(c => c.Text == "Closing hides it in the tray"); tray.Checked = true; f.Close(); Ok("into the tray", !f.IsDisposed && !f.Visible && !w.IsRecording); f.ShowUp(); tray.Checked = false; Recorder.Pretend = false; f.ShowPage(0); PumpFor(100); still("recorded");
-                // Windows wants to shut down, and another program says no
-                FormClosingEventHandler no2 = (s, e) => e.Cancel = true; f.FormClosing += no2; f.Close(); PumpFor(100); Ok("a cancelled shutdown changes nothing", !f.IsDisposed && f.Visible && f.Network.Room != null && f.Network.Friends().Count == 3); f.FormClosing -= no2;
-                int heard = friends[0].Box.Count; PumpFor(450); f.Press(Combo.Tab); p1++; Ok("friends still hear it", PumpUntil(() => friends[0].Box.Count == heard + 1, 5000)); PumpFor(500);
-
                 // a friend's sounds
                 var ben = friends[0]; byte[] b1 = Tone(350, 1500), b2 = Tone(450, 1500); var s1 = ben.Add("air horn", b1); var s2 = ben.Add(new string('W', 24), b2);
                 using (var a = Shot(f))
@@ -935,7 +950,7 @@ namespace PartySoundboard
                 w.Drop(new[] { bruh }, 1); Ok("dropped on a row", cell(1, 1).Text == "bruh");
                 w.Drop(Enumerable.Range(0, 12).Select(i => file(i == 0 ? new string('W', 40) : "more " + i, 900 + i)).ToArray(), -1); Ok("dropped many: " + w.StatusText, f.Bindings.All(b => b.Sound != null) && w.StatusText == "All 10 rows are full. 4 left out."); still("full");
                 w.Drop(new[] { Path.Combine(data, "PartySoundboard.ini") }, 9); Ok("dropped rubbish: " + w.StatusText, w.StatusText == "That file has no sound that can be read."); still("rubbish");
-                Press(w, cell(0, 2)); Ok("▶ plays it here", PumpUntil(() => Sound.Current == f.Bindings[0].Sound.Path, 2000) && f.Network.Presses == p1);
+                Press(w, cell(0, 2)); Ok("▶ plays it here", PumpUntil(() => Sound.Current == f.Bindings[0].Sound.Path, 2000) && f.Network.Presses == 0);
                 Ok("friends are told", PumpUntil(() => ben.From("Ann").Length == 5, 8000) && ben.From("Ann").Any(x => x.Title == "my horn"));
                 int before = ben.Box.Count; f.Press(new Combo(1, 0x31)); Ok("my key", PumpUntil(() => ben.Box.Count == before + 1 && ben.Box.Last != null && ben.Box.Last.Title == "my horn", 5000) && Sound.Current == f.Bindings[0].Sound.Path && f.StatusText == "You played my horn.");
                 ben.Net.Want(ben.From("Ann").First(x => x.Title == "my horn"), ben.Id("Ann")); Ok("and a friend can have it", PumpUntil(() => ben.Got.Any(x => x.Key.Title == "my horn" && x.Value != null && x.Value.SequenceEqual(File.ReadAllBytes(horn))), 10000));

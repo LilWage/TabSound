@@ -293,7 +293,7 @@ namespace PartySoundboard
             Ok("rubbish", r.Open(new byte[3]) == null && r.Open(new byte[64]) == null && r.Open(null) == null);
             Ok("topic hides code", !r.Topic.ToUpper().Contains(codes[0].Replace("-", "")));
 
-            RecordChecks();
+            RecordChecks(); WindowChecks();
             // address lookup
             byte[] tx = Enumerable.Range(1, 12).Select(i => (byte)i).ToArray();
             byte[] resp = new byte[32]; resp[0] = 1; resp[1] = 1; resp[3] = 12; resp[4] = 0x21; resp[5] = 0x12; resp[6] = 0xA4; resp[7] = 0x42; Buffer.BlockCopy(tx, 0, resp, 8, 12);

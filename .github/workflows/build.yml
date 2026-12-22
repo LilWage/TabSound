@@ -62,10 +62,23 @@ jobs:
           name: Zip
           path: PartySoundboard.zip
 
+  # the real program: closing, the tray, a shutdown, the old name, and an update from a server on the same PC
+  program:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Build and check
+        shell: pwsh
+        timeout-minutes: 10
+        run: ./src/program-test.ps1
+
   # the only part that may change a release, and it runs nothing from the code
   release:
     if: github.event_name == 'release'
-    needs: build
+    needs: [build, program]
     runs-on: windows-latest
     permissions:
       contents: write

@@ -159,6 +159,7 @@ On GitHub, the version comes from the release's tag (like `v2.0`); otherwise fro
 | `Sharing.cs` | sending sound files and pictures to friends |
 | `Updater.cs` | updates |
 | `Tests.cs`, `Tests2.cs` | the checks |
+| `program-test.ps1` | the checks that start the real program: closing it, a shutdown, an update |
 
 ## License
 
