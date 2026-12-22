@@ -117,7 +117,7 @@ namespace PartySoundboard
                 recorder.Take();
                 if (recorder.Lost || recorder.Seconds >= Recorder.MaxSeconds) Finish(); else ShowRecording();
             };
-            VisibleChanged += (s, e) => { if (!Visible) Finish(); }; // never records without being seen
+            VisibleChanged += (s, e) => { if (!Visible) StopRecording(); }; // (Windows only says so when this page itself is hidden: see StopRecording)
             ShowRecording();
 
             // what works, and the folder the copies go to
@@ -396,6 +396,17 @@ namespace PartySoundboard
             ShowRecording();
             Recorded(all);
         }
+
+        /// The microphone is never open without being seen: the main window calls this when it shows another page or
+        /// hides. What was recorded is thrown away, so nothing gets onto a key unnoticed. True if there was something.
+        public bool StopRecording()
+        {
+            if (!recorder.On) return false;
+            Discard();
+            return true;
+        }
+
+        public bool IsRecording { get { return recorder.On; } }
 
         void Discard()
         {

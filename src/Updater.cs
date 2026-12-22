@@ -130,7 +130,11 @@ namespace PartySoundboard
         public static void Install(byte[] program, string exe)
         {
             string fresh = exe + ".new", old = Old(exe);
-            File.WriteAllBytes(fresh, program);
+            using (var f = new FileStream(fresh, FileMode.Create, FileAccess.Write))
+            {
+                f.Write(program, 0, program.Length);
+                f.Flush(true); // really on the disk, even if the PC goes off right after this
+            }
             try
             {
                 if (File.Exists(old)) File.Delete(old);
@@ -151,7 +155,11 @@ namespace PartySoundboard
             Process.Start(new ProcessStartInfo(exe, ("--after " + Process.GetCurrentProcess().Id + " " + args).Trim()) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe) });
         }
 
-        /// Removes what the last update left behind.
+        /// Nothing is installed without a click on a button that names that version.
+        public static bool Agreed(string onButton, Release r) { return onButton == Offer(r); }
+        public static string Offer(Release r) { return "Update to " + r.Tag; }
+
+        /// Removes what the last update left behind. Only once the new version works: until then the old one can still be opened.
         public static void CleanUp(string exe)
         {
             try { File.Delete(Old(exe)); } catch { }

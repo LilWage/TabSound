@@ -246,7 +246,10 @@ namespace PartySoundboard
         // the relay said "too many messages": nothing is sent to it until then
         DateTime pausedUntil = DateTime.MinValue;
         bool pausedForDay, missedPresence;
-        public int BreakMs = 10000, AwayMs = 60000;
+        public int BreakMs = 10000, AwayMs = 60000, AgainMs = 5000;
+        // "I'm here" didn't get through for another reason: said again after AgainMs, then after twice as long, and so on
+        DateTime againAt = DateTime.MinValue;
+        int misses;
 
         /// When the relay takes messages again, if today's are used up; otherwise null.
         public DateTime? RelayBack
@@ -335,7 +338,7 @@ namespace PartySoundboard
         {
             Leave(0);
             id0 = Room.Hex(RandomBytes(8)); // a late goodbye from before can't remove us now
-            lock (gate) myIds.Add(id0);
+            lock (gate) { myIds.Add(id0); missedPresence = false; againAt = DateTime.MinValue; misses = 0; }
             room = r;
             int mine = Interlocked.Increment(ref session);
             subReady.Reset();
@@ -471,6 +474,12 @@ namespace PartySoundboard
                         again = missedPresence;
                         pausedUntil = DateTime.MinValue;
                         pausedForDay = missedPresence = false;
+                        againAt = DateTime.MinValue;
+                    }
+                    else if (againAt != DateTime.MinValue && pausedUntil == DateTime.MinValue && DateTime.UtcNow >= againAt)
+                    {
+                        again = true;
+                        againAt = DateTime.MinValue;
                     }
                 }
                 if (over) Fire(Changed);
@@ -616,7 +625,8 @@ namespace PartySoundboard
             }
             else if (kind == "BYE")
             {
-                if (!Fresh(p[2], now)) return;
+                // always sent through the relay: directly, someone could put others out of the room for free
+                if (from != null || !Fresh(p[2], now)) return;
                 lock (gate)
                 {
                     peers.Remove(id);
@@ -628,6 +638,7 @@ namespace PartySoundboard
             else if (kind == "HI")
             {
                 if (p.Length < 5 || from == null) return;
+                if (p.Length > 7 && !Fresh(p[7], now)) return; // recorded earlier (older versions don't say when)
                 var peer = Get(id);
                 if (peer == null) return;
                 long theirs, echo;
@@ -636,7 +647,10 @@ namespace PartySoundboard
                 bool was, reply;
                 lock (gate)
                 {
-                    if (theirs < peer.TheirMs) return; // an old one, sent again by someone
+                    if (theirs < peer.TheirMs || theirs > 1L << 50) return; // an old one, sent again by someone
+                    // their clock can't run ahead of ours: with such a number, all their real ones would seem old from now on
+                    long since = NowMs() - peer.TheirMsAt;
+                    if (peer.TheirMs != 0 && (theirs - peer.TheirMs > since + since / 1000 + 5000 || (theirs == peer.TheirMs && since > 5000))) return;
                     was = peer.Direct != null && Alive(peer);
                     peer.Name = Clean(p[2]);
                     peer.Direct = from;
@@ -728,7 +742,7 @@ namespace PartySoundboard
             long echo;
             // their clock when they sent, plus how long it has been waiting here
             lock (gate) { echo = peer.TheirMs == 0 ? 0 : peer.TheirMs + NowMs() - peer.TheirMsAt; peer.LastHiMs = NowMs(); }
-            Send("HI|" + Id + "|" + Clean(Name) + "|" + NowMs() + "|" + echo + "|" + seq, ep, r);
+            Send("HI|" + Id + "|" + Clean(Name) + "|" + NowMs() + "|" + echo + "|" + seq + "||" + NowS(), ep, r); // (the empty one is kept for the match)
         }
 
         void Send(string text, IPEndPoint ep, Room r)
@@ -766,18 +780,27 @@ namespace PartySoundboard
                     req.ContentLength = body.Length;
                     using (var s = req.GetRequestStream()) s.Write(body, 0, body.Length);
                     using (req.GetResponse()) { }
+                    if (presence) lock (gate) { misses = 0; againAt = DateTime.MinValue; }
                 }
                 catch (WebException ex)
                 {
                     var a = ex.Response as HttpWebResponse;
                     bool tooMany = a != null && (int)a.StatusCode == 429;
                     if (a != null) a.Close();
-                    if (tooMany) Pause(presence); else Say("The relay can't be reached right now.");
+                    if (tooMany) Pause(presence); else NotSent(presence, r);
                 }
-                catch (Exception) { Say("The relay can't be reached right now."); }
+                catch (Exception) { NotSent(presence, r); }
                 finally { done.Set(); }
             });
             if (waitMs > 0) done.WaitOne(waitMs);
+        }
+
+        /// Without "I'm here" nobody would know about us, so that one is said again later.
+        void NotSent(bool presence, Room r)
+        {
+            if (presence)
+                lock (gate) if (room == r) againAt = DateTime.UtcNow.AddMilliseconds(Math.Min(300000.0, AgainMs * Math.Pow(2, Math.Min(misses++, 10))));
+            Say("The relay can't be reached right now.");
         }
 
         /// Too many messages. Asks the relay whether that was it for today, or just too fast, and waits that long.
