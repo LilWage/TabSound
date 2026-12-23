@@ -273,6 +273,7 @@ namespace PartySoundboard
         {
             ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
             System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false); // labels are drawn as in the program
+            Net.SettleMs = 0;
             if (args.Length == 3 && args[0] == "window") return WindowTests(args[1], args[2]);
             if (args.Length == 4 && args[0] == "update") return UpdateTests(args[1], args[2], args[3]);
             if (args.Length == 3 && args[0] == "ui") return UiTests(args[1], args[2] == "-" ? null : args[2]);
@@ -406,6 +407,32 @@ namespace PartySoundboard
             Ok("late joiners see them", Wait(() => count(g1, "Eve") == 3 && count(g1, "Fay") == 1 && count(h1, "Eve") == 3 && count(h1, "Fay") == 1, 6000));
             Ok("and start at 0", count(e1, "Gus") == 0 && count(e1, "Hal") == 0);
             f1.Net.Join(new Room(room2.Code)); Ok("kept after joining again", Wait(() => count(e1, "Fay") == 1 && count(h1, "Fay") == 1, 6000));
+            // matches: everyone's counter starts again at the same moment, the totals stay. Eve made the room; Hal is only on the relay
+            Func<Box, string, int> match = (who, name) => who.Net.Friends().Where(q => q.Name == name).Select(q => q.Match).DefaultIfEmpty(-1).First(); var started = new List<string>();
+            var all4 = new[] { e1, f1, g1, h1 }; foreach (var q in all4) { var q2 = q; q.Net.MatchStarted += (who, mine) => { lock (started) started.Add(q2.Net.Name + " " + who + " " + mine); }; }
+            Ok("before the first match it counts from coming in", match(h1, "Eve") == 3 && e1.Net.Match == 3 && match(e1, "Hal") == 0); Ok("without a creator everyone may", all4.All(q => q.Net.CanReset));
+            e1.Net.Join(new Room(room2.Code), true); Ok("only the creator may", Wait(() => e1.Net.CanReset && !f1.Net.CanReset && !g1.Net.CanReset && !h1.Net.CanReset, 6000) && !f1.Net.ResetMatch() && !h1.Net.ResetMatch());
+            Ok("everyone back", Wait(() => all4.All(q => q.Net.Friends().Count == 3), 6000)); Ok("a new match", e1.Net.ResetMatch());
+            Ok("everyone at 0, totals stay", Wait(() => all4.All(q => q.Net.Match == 0 && q.Net.Friends().All(z => z.Match == 0)) && count(h1, "Eve") == 3 && count(e1, "Fay") == 1 && e1.Net.Presses == 3, 5000));
+            Thread.Sleep(600); lock (started) Ok("told once: " + string.Join(", ", started), started.Count == 4 && started.Contains("Eve Eve True") && started.Contains("Fay Eve False") && started.Contains("Hal Eve False"));
+            e1.Net.Play(); Thread.Sleep(450); h1.Net.Play(); Thread.Sleep(450); h1.Net.Play();
+            Ok("both counters go on", Wait(() => new[] { f1, g1, h1 }.All(q => match(q, "Eve") == 1 && count(q, "Eve") == 4) && new[] { e1, f1, g1 }.All(q => match(q, "Hal") == 2 && count(q, "Hal") == 2) && h1.Net.Match == 2, 5000));
+            var i1 = new Box("Ida", "memory", true, false); i1.Net.Join(new Room(Room.NewCode())); i1.Net.Play(); i1.Net.Join(new Room(room2.Code));
+            Ok("a late joiner sees the match", Wait(() => match(i1, "Eve") == 1 && count(i1, "Eve") == 4 && match(i1, "Hal") == 2 && match(i1, "Fay") == 0 && count(i1, "Fay") == 1, 6000)); Ok("and starts at 0 in it", i1.Net.Match == 0 && i1.Net.Presses == 1 && Wait(() => match(e1, "Ida") == 0 && count(e1, "Ida") == 1 && match(h1, "Ida") == 0, 3000));
+            h1.Net.Join(new Room(room2.Code)); Ok("back in the same match", h1.Net.Match == 2 && Wait(() => match(e1, "Hal") == 2 && match(h1, "Eve") == 1, 6000));
+            g1.Net.Play(); Thread.Sleep(450); g1.Net.Leave(500); e1.Net.ResetMatch(); Thread.Sleep(300); g1.Net.Join(new Room(room2.Code)); Ok("a match missed while away", Wait(() => g1.Net.Match == 0 && match(g1, "Eve") == 0 && match(e1, "Gus") == 0 && count(e1, "Gus") == 1, 6000));
+            Func<string, string> sealed2 = t => Convert.ToBase64String(room2.Seal(Encoding.UTF8.GetBytes(t))); e1.Net.Play(); int m1 = e1.Net.Match;
+            foreach (var t in new[] { "RESET|00000000000000bb|Bad|" + Net.NowS() + "|1", "RESET|00000000000000bb|Bad|" + Net.NowS() + "|x", "RESET|00000000000000bb|Bad|" + Net.NowS() + "|" + (Net.NowS() + 99999), "RESET|00000000000000bb|Bad|" + (Net.NowS() - 900) + "|" + (Net.NowS() + 50), "RESET|00000000000000bb|Bad", "HERE|00000000000000bb|Bad|-|-|" + Net.NowS() + "|5|||9999999999999.-1.7", "HERE|00000000000000bb|Bad|-|-|" + Net.NowS() + "|5|||" + long.MaxValue + ".0.0" }) e1.Net.FromRelay(room2.Topic, sealed2(t));
+            Ok("odd matches ignored", m1 == 1 && e1.Net.Match == 1); e1.Net.FromRelay(room2.Topic, sealed2("PLAY|00000000000000bb|Bad|6|" + Net.NowS())); Ok("an older version's presses count for the match too: " + match(e1, "Bad"), match(e1, "Bad") == 1 && count(e1, "Bad") == 6);
+            e1.Net.Leave(500); Ok("everyone may again when the creator is gone", Wait(() => f1.Net.CanReset && h1.Net.CanReset, 5000)); Ok("not outside a room", !e1.Net.CanReset && !e1.Net.ResetMatch()); e1.Net.Join(new Room(room2.Code), true); i1.Net.Dispose(); Wait(() => e1.Net.Friends().Count == 3, 6000);
+            // right after coming in: the creator may be here, only not heard of yet
+            Net.SettleMs = 3000; g1.Net.Join(new Room(room2.Code)); Ok("not in the first seconds", g1.Net.Looking && !g1.Net.CanReset && !g1.Net.ResetMatch()); Ok("nor when the creator was found", Wait(() => !g1.Net.Looking, 5000) && !g1.Net.CanReset && g1.Net.Friends().Any(q => q.Owner));
+            e1.Net.Leave(500); Ok("but when there is none", Wait(() => g1.Net.CanReset, 5000)); Net.SettleMs = 0; e1.Net.Join(new Room(room2.Code), true); Ok("the creator is back", Wait(() => all4.All(q => q.Net.Friends().Count == 3) && !g1.Net.CanReset, 8000));
+            // a press that is overtaken by a new match, and news of a match by way of someone else
+            Func<string, string> from2 = t => Convert.ToBase64String(room2.Seal(Encoding.UTF8.GetBytes(t))); string cc = "00000000000000cc"; Action<string> toEve = t => e1.Net.FromRelay(room2.Topic, from2(t)); long m2 = Net.NowS() - 100;
+            toEve("HERE|" + cc + "|Kim|-|-|" + Net.NowS() + "|4|||" + m2 + ".1.0"); e1.Net.ResetMatch(); toEve("PLAY|" + cc + "|Kim|5|" + Net.NowS() + "||" + m2 + ".1.0"); Ok("pressed before it: not in this match", match(e1, "Kim") == 0 && count(e1, "Kim") == 5);
+            lock (started) started.Clear(); e1.Net.Play(); int mine2 = e1.Net.Match; toEve("PLAY|" + cc + "|Kim|7|" + Net.NowS() + "||" + (Net.NowS() + 500) + ".6.0"); Ok("a match we didn't hear of: says so", mine2 == 1 && e1.Net.Match == 0 && match(e1, "Kim") == 1 && started.Contains("Eve  False"));
+            Ok("everyone hears of it that way", Wait(() => f1.Net.Match == 0 && match(f1, "Eve") == 0, 8000)); toEve("BYE|" + cc + "|" + Net.NowS());
             // hiding the address in the middle of it: nobody disappears, no extra lines, few messages
             var relay = new FakeRelay(); var room3 = new Room(Room.NewCode());
             var me = new Box("Me", FakeRelay.Url, true, false); var pal = new Box("Pal", FakeRelay.Url, true, false); var third = new Box("Tia", FakeRelay.Url, true, false);
@@ -465,6 +492,7 @@ namespace PartySoundboard
             me.Net.Play(); Ok("too fast: says so", Wait(() => me.Said.Count == 1 && me.Said[0].StartsWith("Too fast"), 4000) && me.Net.RelayBack == null);
             Thread.Sleep(450); me.Net.Play(); Thread.Sleep(300); var no4 = relay.RefusedIn(room4).Skip(refused).ToArray(); int mine4 = no4.Count(z => z.Split('|')[1] == me.Net.Id); // (an answer of somebody else may still be on its way)
             if (no4.Length > mine4) Console.WriteLine("  also refused: " + string.Join(" / ", no4.Where(z => z.Split('|')[1] != me.Net.Id))); Ok("too fast: waits " + mine4, mine4 == 1);
+            me.Net.ResetMatch(); Ok("too fast: some friends have to wait for the new match", me.Net.SomeWait && pal.Net.Friends().First(q => q.Name == "Me").Match > 0); relay.Short = false; Ok("and hear of it later", Wait(() => pal.Net.Friends().First(q => q.Name == "Me").Match == 0 && pal.Net.Match == 0, 20000));
             relay.Short = false; int palN = pal.Count; bool goesOn = false;
             for (int i = 0; i < 24 && !goesOn; i++) { me.Net.Play(); goesOn = Wait(() => pal.Count > palN, 500); }
             Ok("too fast: goes on", goesOn);
@@ -472,7 +500,7 @@ namespace PartySoundboard
             // what the window says fits into it
             // the line at the top is narrowest on the Room page in a room: 470 pixels, with room to spare
             using (var small = Look.Body(9.75f)) foreach (var t in new[] { "Today's relay messages are used up. Back at 18:26.", "Too fast for the relay. It is back in a few seconds.", "Only direct friends heard it. The relay is back at 18:26.", "No update: you have the latest version, v10.10.10.", "Connecting to your friends directly again.", "Hidden. Your presses go through the relay now.", "Couldn't ask GitHub for updates. Try again later.",
-                "Couldn't find this PC's address. The relay still works.", "The relay isn't answering. Trying again.", "The relay can't be reached. Trying again.", "The relay takes no more files for now. Try again later.", "The Tab sound is gone. Choose it again in Sounds.", "Your settings couldn't be read. Restart the app.", "Settings couldn't be saved: the file is in use.", "Only you heard that: nobody else is here.", "Get a new code? Friends have to join again. Click once more.", "New code. Click Copy and send it to your friends.", "The recording was thrown away, because you left the page.", "v10.10.10 is out. Click the button to install it." })
+                "Couldn't find this PC's address. The relay still works.", "The relay isn't answering. Trying again.", "The relay can't be reached. Trying again.", "The relay takes no more files for now. Try again later.", "The Tab sound is gone. Choose it again in Sounds.", "Your settings couldn't be read. Restart the app.", "Settings couldn't be saved: the file is in use.", "Only you heard that: nobody else is here.", "Only whoever made the room can start a new match.", "Press the key for a new match. Esc stops, Del removes it.", "Ctrl+Shift+Alt+Num 5 starts a new match, also in a game.", "New match. Some friends hear of it when the relay is back.", "Still looking for whoever made the room. Try again in a moment.", "Get a new code? Friends have to join again. Click once more.", "New code. Click Copy and send it to your friends.", "The recording was thrown away, because you left the page.", "v10.10.10 is out. Click the button to install it." })
                 Ok("fits: " + t, System.Windows.Forms.TextRenderer.MeasureText(t, small).Width <= 440);
 
             // from an older version, without counts

@@ -210,6 +210,9 @@ namespace PartySoundboard
         public DateTime LastUdp = DateTime.MinValue, LastRelay = DateTime.MinValue;
         public long LastHiMs = -100000, TheirMs, TheirMsAt;
         public int Rtt = -1, Presses;
+        public int Base = -1;                       // their presses when the match began; -1: not known yet
+        public long Match;                          // the newest match they told us about
+        public bool Owner;                          // made the room
         public SoundRef[] Sounds = new SoundRef[0]; // what they have on their keys
         public string Picture = "";                 // the hash of their picture, if they have one
         public DateTime LastPlay = DateTime.MinValue, TryingSince = DateTime.UtcNow;
@@ -218,8 +221,8 @@ namespace PartySoundboard
     public class FriendInfo
     {
         public string Id, Name, Picture;
-        public bool Direct;
-        public int Rtt, Presses;
+        public bool Direct, Owner;
+        public int Rtt, Presses, Match;
     }
 
     /// The network side: one UDP socket for direct traffic, the relay for introductions.
@@ -239,6 +242,8 @@ namespace PartySoundboard
         /// Who, whether it was this PC, which sound (null: everyone's own Tab sound), whether from an extra key, and the hash of their picture.
         public event Action<string, bool, SoundRef, bool, string> Played;
         public event Action<string> Info;
+        /// Who started a new match (null: not known), and whether it was this PC.
+        public event Action<string, bool> MatchStarted;
 
         int session; // goes up with every join and leave, so whatever belongs to an earlier one ends
         bool Now(int mine) { return running && Interlocked.CompareExchange(ref session, 0, 0) == mine; }
@@ -263,6 +268,29 @@ namespace PartySoundboard
         public IPEndPoint Lan { get; private set; }
         /// How often this PC pressed it since PartySoundboard was opened. Sent along, so everyone sees the same number.
         public int Presses { get { return seq; } }
+
+        // The match: everyone remembers how often they had pressed when it began and tells the others, so a match only
+        // needs a subtraction and the totals never go back. It is numbered with the time it began; the newest one counts.
+        // All of it belongs to `gate`. 0: nobody has started one yet, and it counts from coming in.
+        long matchNo, joinedMs;
+        bool synced; // somebody here told us which match it is, since we came in
+        int matchBase, seqAtJoin;
+        string matchRoom = "";
+        bool owner;
+        /// How often this PC pressed it in this match.
+        public int Match { get { lock (gate) return Math.Max(0, seq - matchBase); } }
+        /// Whoever made the room may start a new match. While they aren't here, everyone may.
+        public bool CanReset { get { lock (gate) return room != null && (owner || (!Looking && !peers.Values.Any(OwnerHere))); } }
+        /// Just came in: whoever made the room may be here without us knowing yet.
+        public bool Looking { get { lock (gate) return room != null && !owner && NowMs() - joinedMs < SettleMs; } }
+        public static int SettleMs = 10000;
+
+        /// Not after a crash: someone who was connected directly says something every few seconds. Through the relay it
+        /// can take eleven minutes until we notice.
+        static bool OwnerHere(Peer p) { return p.Owner && (p.LastUdp == DateTime.MinValue || p.LastRelay > p.LastUdp || (DateTime.UtcNow - p.LastUdp).TotalSeconds < 60); }
+
+        /// The relay takes nothing right now, and at least one friend can't be reached without it.
+        public bool SomeWait { get { lock (gate) return DateTime.UtcNow < pausedUntil && peers.Values.Any(p => NoDirect || p.Direct == null || !Alive(p)); } }
         public int Port { get { return Lan == null ? 0 : Lan.Port; } }
 
         readonly object gate = new object();
@@ -334,11 +362,23 @@ namespace PartySoundboard
             return ok;
         }
 
-        public void Join(Room r)
+        public void Join(Room r, bool made = false)
         {
             Leave(0);
             id0 = Room.Hex(RandomBytes(8)); // a late goodbye from before can't remove us now
-            lock (gate) { myIds.Add(id0); missedPresence = false; againAt = DateTime.MinValue; misses = 0; }
+            lock (gate)
+            {
+                myIds.Add(id0);
+                missedPresence = false;
+                againAt = DateTime.MinValue;
+                misses = 0;
+                owner = made;
+                joinedMs = NowMs();
+                synced = false;
+                seqAtJoin = seq;
+                // back in the same room: the match goes on
+                if (matchRoom != r.Code) { matchRoom = r.Code; matchNo = 0; matchBase = seq; }
+            }
             room = r;
             int mine = Interlocked.Increment(ref session);
             subReady.Reset();
@@ -432,7 +472,13 @@ namespace PartySoundboard
             if (r == null) return;
             int s = Interlocked.Increment(ref seq);
             // older versions play their own sound for PLAY, and don't know SND
-            string msg = (extra ? "SND|" : "PLAY|") + Id + "|" + Clean(Name) + "|" + s + "|" + NowS() + (sound == null ? "" : "|" + sound.Pack());
+            string msg = (extra ? "SND|" : "PLAY|") + Id + "|" + Clean(Name) + "|" + s + "|" + NowS() + "|" + (sound == null ? "" : sound.Pack()) + "|" + MatchText();
+            Tell(msg, r);
+        }
+
+        /// To everyone in the room: directly where that works, and once through the relay for all others.
+        void Tell(string msg, Room r)
+        {
             bool relay = false;
             foreach (var peer in Snapshot())
             {
@@ -445,13 +491,79 @@ namespace PartySoundboard
             if (relay) Publish(msg, r, 0);
         }
 
+        /// Everyone's match counter goes back to 0; the totals stay. False if this PC may not do that now.
+        public bool ResetMatch()
+        {
+            var r = room;
+            if (r == null || !CanReset) return false;
+            long m;
+            lock (gate)
+            {
+                m = Math.Max(NowS(), matchNo + 1);
+                Begin(m, seq);
+                synced = true;
+            }
+            Tell("RESET|" + Id + "|" + Clean(Name) + "|" + NowS() + "|" + m, r);
+            Started(Name, true);
+            Fire(Changed);
+            return true;
+        }
+
+        void Started(string who, bool me) { var h = MatchStarted; if (h != null) h(who, me); }
+
+        /// Call it inside `gate`. Until friends say where they stand, they begin with what they have now.
+        void Begin(long m, int mine)
+        {
+            matchNo = m;
+            matchBase = mine;
+            foreach (var p in peers.Values) p.Base = p.Presses;
+        }
+
+        static bool Possible(long m) { return m > 0 && m <= NowS() + 900; } // (clocks differ, and two can follow at once)
+
+        /// What goes along with other messages: which match, our presses when it began, and whether we made the room.
+        string MatchText() { lock (gate) return matchNo + "." + matchBase + "." + (owner ? 1 : 0); }
+
+        /// Call it inside `gate`, after Count. `text` is a friend's MatchText; null from older versions, which then count
+        /// from `before`, their presses when we first heard of them. True if a new match began that we hadn't heard of.
+        bool Follow(Peer peer, string text, int before)
+        {
+            string[] q = (text ?? "").Split('.');
+            long m = 0;
+            int b = 0;
+            bool said = q.Length == 3 && long.TryParse(q[0], out m) && int.TryParse(q[1], out b) && b >= 0;
+            if (said)
+            {
+                peer.Owner = q[2] == "1";
+                bool news = false;
+                if (m > matchNo && Possible(m))
+                {
+                    // the first thing we hear after coming in: it was going on already. Later: we missed the start.
+                    bool first = !synced && NowMs() - joinedMs < 30000;
+                    Begin(m, first ? seqAtJoin : seq);
+                    news = !first;
+                }
+                if (m == matchNo)
+                {
+                    if (m > 0) synced = true;
+                    peer.Match = m;
+                    peer.Base = b;
+                    return news;
+                }
+                // sent before they heard of this match: what they pressed until then belongs to the one before
+                if (m < matchNo && m >= peer.Match) { peer.Base = peer.Presses; return false; }
+            }
+            if (peer.Base < 0) peer.Base = before;
+            return false;
+        }
+
         public List<FriendInfo> Friends()
         {
             var list = new List<FriendInfo>();
             lock (gate)
             {
                 foreach (var p in peers.Values)
-                    list.Add(new FriendInfo { Id = p.Id, Name = p.Name, Picture = p.Picture, Direct = p.Direct != null && Alive(p) && !NoDirect, Rtt = p.Rtt, Presses = p.Presses });
+                    list.Add(new FriendInfo { Id = p.Id, Name = p.Name, Picture = p.Picture, Direct = p.Direct != null && Alive(p) && !NoDirect, Rtt = p.Rtt, Presses = p.Presses, Match = p.Base < 0 ? 0 : Math.Max(0, p.Presses - p.Base), Owner = p.Owner });
             }
             return list.OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase).ToList();
         }
@@ -600,12 +712,13 @@ namespace PartySoundboard
             var r = room;
             if (r == null) return;
             // hidden: a friend who doesn't know yet may still play directly for a moment, but gets no answer
-            if (from != null && NoDirect && kind != "PLAY" && kind != "SND") return;
+            if (from != null && NoDirect && kind != "PLAY" && kind != "SND" && kind != "RESET") return;
             if (kind == "HERE" || kind == "ALSO")
             {
                 if (p.Length < 6 || from != null || !Fresh(p[5], now)) return; // these only come through the relay
                 var peer = Get(id);
                 if (peer == null) return;
+                bool news;
                 lock (gate)
                 {
                     peer.Name = Clean(p[2]);
@@ -618,9 +731,11 @@ namespace PartySoundboard
                     if (p.Length > 6) Count(peer, p[6]); // (older versions don't send these)
                     if (p.Length > 7) peer.Sounds = SoundRef.ParseAll(p[7]);
                     peer.Picture = p.Length > 8 && SoundRef.IsHash(p[8]) ? p[8] : "";
+                    news = Follow(peer, p.Length > 9 ? p[9] : null, peer.Presses);
                     peer.LastRelay = DateTime.UtcNow;
                 }
                 if (kind == "HERE") lock (gate) asked = true; // a newcomer: Tick tells them about us
+                if (news) Started(null, false);
                 Fire(Changed);
             }
             else if (kind == "BYE")
@@ -644,7 +759,7 @@ namespace PartySoundboard
                 long theirs, echo;
                 long.TryParse(p[3], out theirs);
                 long.TryParse(p[4], out echo);
-                bool was, reply;
+                bool was, reply, news;
                 lock (gate)
                 {
                     if (theirs < peer.TheirMs || theirs > 1L << 50) return; // an old one, sent again by someone
@@ -658,12 +773,28 @@ namespace PartySoundboard
                     peer.TheirMs = theirs;
                     peer.TheirMsAt = NowMs();
                     if (p.Length > 5) Count(peer, p[5]);
+                    news = Follow(peer, p.Length > 6 ? p[6] : null, peer.Presses);
                     if (echo > 0 && NowMs() >= echo) peer.Rtt = (int)(NowMs() - echo);
                     if (peer.Pub == null) peer.Pub = from;
                     reply = NowMs() - peer.LastHiMs > 900;
                 }
                 if (reply) SendHi(peer, from, r);
-                if (!was) Fire(Changed);
+                if (news) Started(null, false);
+                if (!was || news) Fire(Changed);
+            }
+            else if (kind == "RESET")
+            {
+                long m;
+                if (p.Length < 5 || !Fresh(p[3], now) || !long.TryParse(p[4], out m) || !Possible(m)) return;
+                string who = Clean(p[2]);
+                lock (gate)
+                {
+                    if (m <= matchNo) return; // it comes twice, and someone could send an old one again
+                    Begin(m, seq);
+                    synced = true;
+                }
+                Started(who, false);
+                Fire(Changed);
             }
             else if (kind == "WANT") OnWant(p, r);
             else if (kind == "FILE") OnFile(p, file);
@@ -676,11 +807,12 @@ namespace PartySoundboard
                 if (!int.TryParse(p[3], out s)) return;
                 var peer = Get(id);
                 if (peer == null) return;
-                bool isNew;
+                bool isNew, news;
                 lock (gate)
                 {
                     peer.Name = Clean(p[2]);
                     Count(peer, p[3]);
+                    news = Follow(peer, p.Length > 6 ? p[6] : null, Math.Max(0, peer.Presses - 1));
                     // a sound they haven't told us about yet
                     if (sound != null && sound.Hash != Sound.DefaultHash && peer.Sounds.Length < 16 && !peer.Sounds.Any(x => x.Hash == sound.Hash)) peer.Sounds = peer.Sounds.Concat(new[] { sound }).ToArray();
                     if (from == null) peer.LastRelay = DateTime.UtcNow;
@@ -696,6 +828,7 @@ namespace PartySoundboard
                         else peer.LastPlay = lastHeard = t;
                     }
                 }
+                if (news) Started(null, false);
                 if (isNew)
                 {
                     var h = Played;
@@ -733,8 +866,8 @@ namespace PartySoundboard
         {
             lastPresence = DateTime.UtcNow;
             string sounds;
-            lock (gate) { sounds = SoundRef.PackAll(mine) + (picture == "" ? "" : "|" + picture); mineChanged = DateTime.MinValue; }
-            Publish(kind + "|" + Id + "|" + Clean(Name) + "|" + (NoDirect ? "-|-" : Ep(Public) + "|" + Ep(Lan)) + "|" + NowS() + "|" + seq + "|" + sounds, room, 0);
+            lock (gate) { sounds = SoundRef.PackAll(mine) + "|" + picture; mineChanged = DateTime.MinValue; }
+            Publish(kind + "|" + Id + "|" + Clean(Name) + "|" + (NoDirect ? "-|-" : Ep(Public) + "|" + Ep(Lan)) + "|" + NowS() + "|" + seq + "|" + sounds + "|" + MatchText(), room, 0);
         }
 
         void SendHi(Peer peer, IPEndPoint ep, Room r)
@@ -742,7 +875,7 @@ namespace PartySoundboard
             long echo;
             // their clock when they sent, plus how long it has been waiting here
             lock (gate) { echo = peer.TheirMs == 0 ? 0 : peer.TheirMs + NowMs() - peer.TheirMsAt; peer.LastHiMs = NowMs(); }
-            Send("HI|" + Id + "|" + Clean(Name) + "|" + NowMs() + "|" + echo + "|" + seq + "||" + NowS(), ep, r); // (the empty one is kept for the match)
+            Send("HI|" + Id + "|" + Clean(Name) + "|" + NowMs() + "|" + echo + "|" + seq + "|" + MatchText() + "|" + NowS(), ep, r);
         }
 
         void Send(string text, IPEndPoint ep, Room r)
@@ -760,7 +893,8 @@ namespace PartySoundboard
             if (r == null) return;
             string payload = Convert.ToBase64String(r.Seal(Encoding.UTF8.GetBytes(text)));
             if (RelayBase == "memory") { MemoryRelay.Publish(r.Topic, payload); return; }
-            bool presence = text.StartsWith("HERE|") || text.StartsWith("ALSO|");
+            // a new match that couldn't be sent goes along with "I'm here" as soon as that works
+            bool presence = text.StartsWith("HERE|") || text.StartsWith("ALSO|") || text.StartsWith("RESET|");
             lock (gate)
             {
                 if (DateTime.UtcNow < pausedUntil) { missedPresence |= presence; return; }

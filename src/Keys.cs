@@ -31,6 +31,14 @@ namespace PartySoundboard
             return m < 0 || m > 7 || k < 1 || k > 254 || c.Problem() != null ? new Combo() : c;
         }
 
+        /// What was pressed in one of our own windows.
+        public static Combo From(ref System.Windows.Forms.Message m, System.Windows.Forms.Keys k)
+        {
+            bool extended = ((long)m.LParam & 0x1000000) != 0;
+            int mods = ((k & System.Windows.Forms.Keys.Control) != 0 ? Ctrl : 0) | ((k & System.Windows.Forms.Keys.Shift) != 0 ? Shift : 0) | ((k & System.Windows.Forms.Keys.Alt) != 0 ? Alt : 0);
+            return new Combo(mods, Pad((int)(k & System.Windows.Forms.Keys.KeyCode), extended));
+        }
+
         /// Why it can't be used; null if it can.
         public string Problem()
         {

@@ -43,6 +43,9 @@ namespace PartySoundboard
         public event Action Wanted;              // to be shown: the main window opens this page
         public event Action Back;                // closed: the main window goes back to the room
 
+        /// A key that does something else already, the one for a new match.
+        public Combo Reserved;
+
         const string Hint = "Click a key or a sound to change it, or drop files here.";
 
         Binding At(int i) { return i == TabRow ? tab : keys[i]; }
@@ -261,9 +264,7 @@ namespace PartySoundboard
             int vk = (int)(keyData & Keys.KeyCode);
             if (vk == 0x1B) { StopCapture(Hint, false); return true; }
             if (Trigger.ModifierOf(vk) != 0) return true; // the other key is still to come
-            bool extended = ((long)m.LParam & 0x1000000) != 0;
-            int mods = ((keyData & Keys.Control) != 0 ? Combo.Ctrl : 0) | ((keyData & Keys.Shift) != 0 ? Combo.Shift : 0) | ((keyData & Keys.Alt) != 0 ? Combo.Alt : 0);
-            SetKey(capturing, new Combo(mods, Combo.Pad(vk, extended)));
+            SetKey(capturing, Combo.From(ref m, keyData));
             return true;
         }
 
@@ -271,6 +272,7 @@ namespace PartySoundboard
         public bool SetKey(int i, Combo c)
         {
             string why = c.Problem();
+            if (why == null && c.Equals(Reserved)) why = c.Name + " already starts a new match.";
             for (int k = 0; k < Rows && why == null; k++)
                 if (k != i && keys[k].Key.Equals(c)) why = c.Name + " is already used" + (keys[k].Sound != null ? " for " + keys[k].Sound.Ref.Title : " in another row") + ".";
             if (why != null) { Say(why, true); return false; }

@@ -26,7 +26,8 @@ A small Windows app: one file, no installer, no account. (It used to be called T
 - The bar on the left opens the pages **Room**, **Sounds** and **Settings**. The switch at its foot (**Live**) turns
   all keys off and on, for example while you type in a game's chat.
 - The **Room** page shows how many are in the room and how they are connected (directly or through the relay, with the
-  delay), how many times everyone has pressed a key since opening PartySoundboard, and what was played lately.
+  delay), how many times everyone has pressed a key in this match and in total since opening PartySoundboard, and what
+  was played lately.
 - Turn on **Closing hides it in the tray** in Settings to keep it going without the window. Click its icon next to the
   clock to open it again; right-click it to quit.
 - Settings also has six colour pairs, from Blurple to Mono. The window is black, for OLED screens too, and as
@@ -41,6 +42,16 @@ get into a stream or a screenshot; click it to see it. **Copy** works either way
 The code stays the same until you change it. If someone has it who shouldn't, click ↺ next to it twice: you get a new
 room with a new code, and send that to the friends who should come along. Whoever only has the old code can't follow.
 Friends who are still in the old room have to leave it and join with the new code.
+
+### Matches
+
+On the Room page, **New match** sets everyone's **Match** counter back to 0. **Total** goes on. Click **Set a hotkey** next to
+it to do the same with a key while you are in a game; like the other keys, it works while **Live** is on.
+
+Only whoever made the room sees the button. While they aren't in the room, everyone does, also in rooms made before
+this version; it shows up about ten seconds after you come in. If their PC crashed, that can take a minute, and up to
+eleven when they were connected through the relay. Friends the relay can't reach at that moment hear of a new match later. Before the first new match, the counter starts when you come in. Friends with an older version are
+counted too, but don't see it.
 
 ### Your sounds
 
@@ -106,7 +117,8 @@ You can check that: in [`src/Keys.cs`](src/Keys.cs) `RawKeys` receives the keys 
   friend, put friends out of the room for a moment, or listen without being listed. Only share the code with people you
   trust, and get a new one if it got out.
 - A friend's PC can make yours play a sound you picked or accepted, at your volume, a few times a second at most.
-  There is no chat and there are no commands.
+  There is no chat, and the only command is to start a new match, which sets counters to 0. The app shows that button only
+  as described above, but a changed copy of the app could send it anyway.
 - The microphone is open only between **Record** and **Stop**, at most two minutes, and never while the Sounds page is
   closed. The recording is kept in the `sounds` folder; friends are offered it once it is in a row.
 - Friends' pictures are fetched only after you said yes to them once; after that, new ones come without asking. A picture is
@@ -123,7 +135,7 @@ You can check that: in [`src/Keys.cs`](src/Keys.cs) `RawKeys` receives the keys 
   later. It sees your internet address, when something was sent and how large it was, but not what. It deletes files after
   three hours.
 - The relay takes 250 messages a day from each internet connection. While a friend is connected through it, each
-  press costs one, and so does every nine minutes to say you are still there. Joining, greeting someone who joins, changing
+  press and each new match costs one, and so does every nine minutes to say you are still there. Joining, greeting someone who joins, changing
   your sounds or picture and sending or fetching one cost about one each. When they are used up, PartySoundboard says when the relay
   is back and goes on by itself; direct friends aren't affected.
 - Google's and Cloudflare's public STUN servers are asked for the internet address of your PC, unless you

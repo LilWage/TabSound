@@ -825,7 +825,7 @@ namespace PartySoundboard
         {
             var s = new byte[256]; foreach (int h in held) s[h] = 0x80;
             SetKeyboardState(s); bool alt = held.Contains(0x12);
-            PostMessageW(f.Handle, alt ? 0x104 : 0x100, (IntPtr)vk, (IntPtr)(alt ? 0x20000001 : 1));
+            PostMessageW(f.Handle, alt ? 0x104 : 0x100, (IntPtr)vk, (IntPtr)((alt ? 0x20000001 : 1) | (vk == 0x2E ? 0x1000000 : 0))); // (the Del key itself, not the one of the number pad)
             Application.DoEvents(); SetKeyboardState(new byte[256]);
         }
 
@@ -857,11 +857,21 @@ namespace PartySoundboard
                 Func<Form, string, Control> find = (form, text) => All(form).First(c => c.Text == text);
                 for (int i = 0; i < 3; i++) { var g = new Giver("Friend " + i, "memory", i == 2); friends.Add(g); g.Net.Join(new Room(code)); }
                 Ok("window: three friends", PumpUntil(() => f.List.Rows.Length == 4 && friends[0].Net.Friends().Count == 3, 10000)); string places = Places(f); Action<string> still = what => { Ok("nothing moved: " + what, Places(f) == places); foreach (var t in TooLong(f).Concat(Covered(f))) Ok("text fits (" + what + "): " + t, false); };
+                // a new match, with the button and with its key
+                Control reset = find(f, "New match"), mkey = find(f, "Set a hotkey"); friends[1].Net.Play(); Func<int, int, string> cellOf = (row, col) => f.List.Rows[row][col];
+                Ok("both counters show", PumpUntil(() => f.List.Rows.Skip(1).Any(r => r[2] == "1" && r[4] == "1"), 5000)); Press(f, reset);
+                Ok("the button: " + f.StatusText, PumpUntil(() => f.List.Rows.All(r => r[4] == "0") && f.List.Rows.Any(r => r[2] == "1") && f.StatusText == "New match: everyone starts at 0.", 5000)); still("new match");
+                Press(f, mkey); Ok("waits for its key", mkey.Text == "Press keys…"); Type(f, 0x4D); Ok("a plain letter for it: " + f.StatusText, mkey.Text == "Press keys…" && f.StatusText.StartsWith("Hold Ctrl")); Type(f, 0x09); Ok("Tab for it: " + f.StatusText, f.StatusText.StartsWith("Tab plays"));
+                Type(f, 0x78, 0x11); Ok("ctrl+F9: " + f.StatusText, mkey.Text == "Ctrl+F9" && f.MatchKey.Name == "Ctrl+F9" && Settings.Load().MatchKey == f.MatchKey.Save()); foreach (var t in TooLong(f).Concat(Covered(f))) Ok("the key for a match: " + t, false);
+                f.Press(Combo.Tab); PumpUntil(() => cellOf(0, 4) == "1", 3000); PumpFor(1100); f.Press(f.MatchKey); Ok("the key starts one", PumpUntil(() => cellOf(0, 4) == "0" && cellOf(0, 2) == "1", 3000) && f.Network.Presses == 1);
+                Ok("not for a sound as well: " + w.StatusText, !w.SetKey(0, f.MatchKey) && w.StatusText == "Ctrl+F9 already starts a new match."); Press(f, mkey); Type(f, 0x1B); Ok("esc keeps it", mkey.Text == "Ctrl+F9");
+                Press(f, mkey); Type(f, 0x2E); Ok("del removes it", mkey.Text == "Set a hotkey" && f.MatchKey.IsNone && Settings.Load().MatchKey == ""); still("no key for a match");
+                friends[2].Net.Join(new Room(code), true); Ok("the creator is here: no button", PumpUntil(() => !f.Network.CanReset, 8000) && PumpUntil(() => !reset.Visible && !mkey.Visible, 3000)); friends[2].Net.Join(new Room(code)); Ok("and back", PumpUntil(() => reset.Visible && f.List.Rows.Length == 4, 8000)); still("creator gone");
                 // Enter held down on the button
                 int p0 = f.Network.Presses; var all = All(f).First(c => c.AccessibleName == "Play your Tab sound for everyone"); for (int i = 0; i < 6; i++) Press(f, all); Ok("many clicks at once are one: " + (f.Network.Presses - p0), f.Network.Presses == p0 + 1); PumpFor(500); Press(f, all); Ok("the next one counts", f.Network.Presses == p0 + 2); int p1 = p0 + 2;
                 // the code: dots until it is clicked
-                Control dots = find(f, MainForm.Dots), fresh = All(f).First(c => c.AccessibleName == "New room code"); Ok("the code is hidden", !All(f).Any(c => c.Text == code)); SendMessageW(dots.Handle, 0x201, (IntPtr)1, (IntPtr)0x50005); SendMessageW(dots.Handle, 0x202, IntPtr.Zero, (IntPtr)0x50005); PumpFor(30); Ok("a click shows it", dots.Text == code); still("code shown");
-                Press(f, fresh); Ok("asks first: " + f.StatusText, f.Network.Room.Code == code && f.StatusText.StartsWith("Get a new code?")); Press(f, fresh); string next = f.Network.Room.Code; Ok("a new code: " + f.StatusText, next != code && Room.Normalize(next) == next && dots.Text == MainForm.Dots && f.StatusText.StartsWith("New code.") && Settings.Load().LastCode == next);
+                Control dots = find(f, MainForm.Dots), fresh = All(f).First(c => c.AccessibleName == "New room code"); Ok("the code is hidden", !All(f).Any(c => c.Text == code)); typeof(Control).GetMethod("OnClick", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Invoke(dots, new object[] { EventArgs.Empty }); PumpFor(30); /* a sent click is lost where another window lies on top */ Ok("a click shows it", dots.Text == code); still("code shown");
+                Press(f, fresh); Ok("asks first: " + f.StatusText, f.Network.Room.Code == code && f.StatusText.StartsWith("Get a new code?")); Press(f, fresh); string next = f.Network.Room.Code; Ok("a new code: " + f.StatusText, next != code && Room.Normalize(next) == next && dots.Text == MainForm.Dots && f.StatusText.StartsWith("New code.") && Settings.Load().LastCode == next); Ok("made here, without its code", Settings.Load().Made.SequenceEqual(new[] { new Room(next).Topic }));
                 PumpFor(1500); Ok("nobody follows by themselves", f.Network.Friends().Count == 0 && friends[0].Net.Friends().All(x => x.Name != "Ann")); still("new code"); friends[0].Net.Join(new Room(next)); Ok("a friend with the new code does", PumpUntil(() => f.List.Rows.Any(r => r[0].EndsWith("Friend 0")), 8000));
                 friends[0].Net.Join(new Room(code)); f.JoinRoom(new Room(code)); Ok("back in the first room", PumpUntil(() => f.List.Rows.Length == 4 && friends[0].Net.Friends().Count == 3, 10000));
                 // the microphone closes with its page, and when the window goes into the tray
@@ -984,7 +994,8 @@ namespace PartySoundboard
                 using (var low = new Form { ClientSize = new Size(420, 636), FormBorderStyle = FormBorderStyle.FixedSingle }) { var b = new Button { Bounds = new Rectangle(256, 596, 76, 28) }; low.Controls.Add(b); Look.Fit(low, 600); low.Show(); PumpFor(50); low.ScrollControlIntoView(b); Ok("a low screen: everything can be reached", low.Height <= 600 && low.ClientRectangle.Contains(b.Bounds) && !low.HorizontalScroll.Visible); }
                 string keys = string.Join(" ", f.Bindings.Select(b => b.Key.Save() + (b.Sound == null ? "" : b.Sound.Ref.Hash)));
                 // leaving, joining, hiding
-                f.LeaveRoom(); PumpFor(200); still("left the room"); f.JoinRoom(new Room(code)); PumpUntil(() => f.List.Rows.Length == 4, 8000); still("joined again");
+                f.LeaveRoom(); PumpFor(200); still("left the room"); f.CreateRoom(); string made = f.Network.Room.Code; Ok("a room made here is remembered", Settings.Load().Made.SequenceEqual(new[] { new Room(made).Topic }) && !File.ReadAllText(Path.Combine(data, "PartySoundboard.ini")).Contains(made)); f.LeaveRoom();
+                f.JoinRoom(new Room(code)); PumpUntil(() => f.List.Rows.Length == 4, 8000); still("joined again");
                 foreach (var c in All(f).OfType<CheckBox>().ToArray()) { c.Checked = !c.Checked; PumpFor(100); still(c.Text); c.Checked = !c.Checked; PumpFor(100); }
                 foreach (var v in new[] { 0, 7, 100, 0 }) { All(f).OfType<Slider>().Single().Value = v; PumpFor(20); still("volume " + v); }
                 w.Close(); Ok("closing it goes back to the room", !w.IsDisposed && !w.Visible && f.Visible && f.Page == 0); w.ShowNextTo(f); Ok("and Sounds opens again", w.Visible && f.Page == 1); still("open again");
