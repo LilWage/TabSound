@@ -89,7 +89,8 @@ In **Settings**, click the round picture next to your name and choose a photo or
 shows what you like, then click **Use it**. Friends in your room see it instead of your first letter. Click the picture again
 to change or remove it.
 
-A GIF moves, for friends too: up to ten seconds of it, with at most 60 frames. To leave your PC to the game, pictures move
+A GIF moves, for friends too. The file can have up to 20 MB; friends get a small copy of it, up to 15 seconds and 150
+frames long. To leave your PC to the game, pictures move
 only while PartySoundboard is the window in front or the mouse is on one, and never if animations are turned off in
 Windows. Hold the mouse over a picture, also your own at the bottom left, to see it larger. Friends with v2.6 or older see a
 GIF standing still. A picture you chose before v2.7 looks a little blurry when it is large: choose it again to make it sharp.
@@ -136,7 +137,7 @@ You can check that: in [`src/Keys.cs`](src/Keys.cs) `RawKeys` receives the keys 
   closed. The recording is kept in the `sounds` folder; friends are offered it once it is in a row.
 - Friends' pictures are fetched only after you said yes to them once; after that, new ones come without asking. They
   are never opened as image files: a picture is plain pixels, 192 by 192 (96 by 96 from older versions), or for one that moves
-  up to 60 of those in 255 colours, packed like in a zip file to at most 1 MB. What doesn't have exactly that shape is thrown
+  up to 150 of those in 255 colours, packed like in a zip file to at most 1.9 MB. What doesn't have exactly that shape is thrown
   away. Of your own photo or GIF, only the part in the circle is sent, without the place, date or anything else the file says.
   Friends who get it can keep it.
 - Sounds from friends are fetched only after you accept them. They have to be exactly the file that was announced, no

@@ -164,10 +164,10 @@ namespace PartySoundboard
     /// where nothing has changed since the frame before.
     public class LargePicture
     {
-        public const int Side = 192, MaxFrames = 60, MaxSize = 1000 * 1024;
+        public const int Side = 192, MaxFrames = 150, MaxSize = SoundFormat.MaxSize; // (what the relay takes)
         const int Head = 4, Pixels = Side * Side, Colours = 255, Same = 255;
-        const int MaxTime = 1000; // hundredths of a second: longer GIFs start again after that
-        byte[] file;              // one frame: the pixels are in there
+        const int MaxTime = 1500; // hundredths of a second: longer GIFs start again after that
+        byte[] file;              // one frame: the pixels are in there; more: only what comes before them
         byte[][] frames;          // more: the numbers of the colours; which ones begins at `list` in the file
         int list;
         int[] ends;               // the thousandth of a second at which each frame ends
@@ -209,6 +209,7 @@ namespace PartySoundboard
                     }
                     if (z.ReadByte() >= 0) return null; // more than it says
                 }
+                Array.Resize(ref p.file, from); // the rest is unpacked now
             }
             catch (Exception) { return null; } // not packed like that
             return p;
