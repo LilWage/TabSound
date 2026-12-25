@@ -1,7 +1,8 @@
 // Getting sounds from friends. Everyone tells the room which sounds they have on their keys. If someone accepts
 // one, its owner puts the file on the relay, encrypted with the room's key, and whoever accepted it fetches it.
 // Nothing is fetched that wasn't accepted, and nothing is kept that isn't exactly the sound that was announced.
-// People's pictures go the same way; whether friends' pictures are wanted is asked once for all of them.
+// People's pictures go the same way; whether friends' pictures are wanted is asked once for all of them. Those that move
+// don't: Pieces.cs fetches them.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -110,7 +111,7 @@ namespace PartySoundboard
 
         void ForgetFiles()
         {
-            lock (gate) { wishes.Clear(); links.Clear(); uploads.Clear(); served.Clear(); }
+            lock (gate) { wishes.Clear(); pulls.Clear(); links.Clear(); uploads.Clear(); served.Clear(); }
         }
 
         /// Asks for what was accepted and isn't here yet. Called often.
@@ -127,6 +128,14 @@ namespace PartySoundboard
                 foreach (var w in wishes.Values.ToArray())
                 {
                     if (w.Loading || t < w.Next) continue;
+                    if (Picture.Moves(w.Sound))
+                    {
+                        if (pulls.ContainsKey(w.Sound.Hash)) continue;
+                        if (!peers.Values.Any(p => Has(p, w.Sound))) wishes.Remove(w.Sound.Hash);
+                        else if (w.Tries < 3) Begin(w);
+                        else { wishes.Remove(w.Sound.Hash); failed.Add(w.Sound); }
+                        continue;
+                    }
                     Link l;
                     if (links.TryGetValue(w.Sound.Hash, out l) && l.Until > t)
                     {
@@ -189,7 +198,7 @@ namespace PartySoundboard
                 string h = hash, again = null;
                 lock (gate)
                 {
-                    if (!SoundRef.IsHash(h) || (h != picture && (large == null || h != large.Hash) && !mine.Any(x => x.Hash == h))) continue;
+                    if (!SoundRef.IsHash(h) || (h != picture && (large == null || h != large.Hash || Picture.Moves(large)) && !mine.Any(x => x.Hash == h))) continue;
                     DateTime last;
                     if (served.TryGetValue(h, out last) && (DateTime.UtcNow - last).TotalMilliseconds < RetryMs / 5) continue; // the same request, or several at once
                     long t = NowMs();

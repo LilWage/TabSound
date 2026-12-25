@@ -20,7 +20,7 @@ namespace PartySoundboard
     {
         public const int Side = 96, Size = Side * Side * 3; // blue, green and red, row by row from the top
         public const string Ext = "pic", LargeExt = "big";  // in a SoundRef; no sound can be called that
-        const int MaxFile = 20 * 1024 * 1024, MaxPixels = 40 * 1000 * 1000;
+        const int MaxFile = 100 * 1024 * 1024, MaxPixels = 40 * 1000 * 1000;
 
         /// A friend's picture as something to fetch.
         public static SoundRef Ref(string hash) { return new SoundRef { Hash = hash, Ext = Ext, Size = Size, Title = "picture" }; }
@@ -30,6 +30,9 @@ namespace PartySoundboard
 
         /// Whether that is a picture and not a sound.
         public static bool Is(SoundRef s) { return s.Ext == Ext || s.Ext == LargeExt; }
+
+        /// Whether it is announced as one that moves: those have another size.
+        public static bool Moves(SoundRef s) { return s.Ext == LargeExt && s.Size != LargePicture.StillSize; }
 
         /// Whether a file that arrived really is the kind of picture it was announced as.
         public static bool Good(SoundRef s, byte[] data) { return s.Ext == Ext ? data.Length == Size : LargePicture.Read(data) != null; }
@@ -117,7 +120,7 @@ namespace PartySoundboard
             gif = null;
             try
             {
-                if (new FileInfo(path).Length > MaxFile) { why = "That file is too large: up to 20 MB works."; return null; }
+                if (new FileInfo(path).Length > MaxFile) { why = "That file is too large: up to 100 MB works."; return null; }
                 byte[] file = File.ReadAllBytes(path);
                 using (var m = new MemoryStream(file)) // the file itself stays free
                 using (var full = Image.FromStream(m, false, false))      // only its first lines so far
@@ -164,10 +167,11 @@ namespace PartySoundboard
     /// where nothing has changed since the frame before.
     public class LargePicture
     {
-        public const int Side = 192, MaxFrames = 60, MaxSize = 1000 * 1024;
+        public const int Side = 192, MaxFrames = 255, MaxSize = 10 * 1024 * 1024; // (all frames fit into that)
         const int Head = 4, Pixels = Side * Side, Colours = 255, Same = 255;
-        const int MaxTime = 1000; // hundredths of a second: longer GIFs start again after that
-        byte[] file;              // one frame: the pixels are in there
+        public const int StillSize = Head + Pixels * 3;
+        const int MaxTime = 2000; // hundredths of a second: longer GIFs start again after that
+        byte[] file;              // one frame: the pixels are in there; more: only what comes before them
         byte[][] frames;          // more: the numbers of the colours; which ones begins at `list` in the file
         int list;
         int[] ends;               // the thousandth of a second at which each frame ends
@@ -181,7 +185,7 @@ namespace PartySoundboard
         {
             if (b == null || b.Length < Head || b.Length > MaxSize || b[0] != 'P' || b[1] != 'B' || b[2] != 1) return null;
             int n = b[3];
-            if (n == 1) return b.Length == Head + Pixels * 3 ? new LargePicture { file = b } : null;
+            if (n == 1) return b.Length == StillSize ? new LargePicture { file = b } : null;
             int from = Head + n + Colours * 3;
             if (n == 0 || n > MaxFrames || b.Length <= from) return null;
             var p = new LargePicture { file = b, list = Head + n, frames = new byte[n][], ends = new int[n] };
@@ -209,6 +213,7 @@ namespace PartySoundboard
                     }
                     if (z.ReadByte() >= 0) return null; // more than it says
                 }
+                Array.Resize(ref p.file, from); // the rest is unpacked now
             }
             catch (Exception) { return null; } // not packed like that
             return p;
@@ -775,7 +780,7 @@ namespace PartySoundboard
             view = new CropView(photo, 16, 16, side) { TabIndex = 0 };
             card.Controls.Add(view);
             card.Controls.Add(Look.Text("Your picture", x - 2, 16, 13.5f, Look.Head, true));
-            card.Controls.Add(Look.Para(gif == null ? "Drag the photo, or use the arrow keys. Friends in your room get only what is in the circle." : "Drag the GIF, or use the arrow keys. Friends see what is in the circle, and it moves.", x, 50, w, 40, 9.75f, Look.Dim));
+            card.Controls.Add(Look.Para(gif == null ? "Drag the photo, or use the arrow keys. Friends in your room get only what is in the circle." : "Drag the GIF, or use the arrow keys. It moves for friends who are connected directly.", x, 50, w, 40, 9.75f, Look.Dim));
             card.Controls.Add(Look.Text("Zoom", x - 1, 112, 9.75f, Look.Fg, true));
             zoom = new Slider { Location = new Point(x - 10, 134), Size = new Size(w + 20, 32), Accent = Look.Acc, Line = Look.Down, AccessibleName = "Zoom", TabIndex = 1 };
             zoom.Changed += () => view.Zoom = 1 + 3 * zoom.Value / 100.0;

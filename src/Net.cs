@@ -220,6 +220,10 @@ namespace PartySoundboard
         public string Picture = "";                 // the hash of their picture, if they have one
         public SoundRef Large;                      // the same one larger, and perhaps moving; null from older versions
         public DateTime LastPlay = DateTime.MinValue, TryingSince = DateTime.UtcNow;
+        // how many pieces of our picture they got, of which one, and since when
+        public int Given;
+        public string GivenHash = "";
+        public long GivenSince;
     }
 
     /// Where a counter began, for one person: their presses at that moment (-1: not known yet), the number of the newest
@@ -897,6 +901,8 @@ namespace PartySoundboard
                 Started(who, false, all);
                 Fire(Changed);
             }
+            else if (kind == "GET") OnGet(p, from, r);
+            else if (kind == "BIT") OnBit(p, from, r);
             else if (kind == "WANT") OnWant(p, r);
             else if (kind == "FILE") OnFile(p, file);
             else if (kind == "PLAY" || kind == "SND")
