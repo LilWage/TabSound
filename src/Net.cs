@@ -558,7 +558,8 @@ namespace PartySoundboard
         Begun Of(Peer p, Counter c) { return c == match ? p.InMatch : p.InTotal; }
 
         /// Call it inside `gate`. Until friends say where they stand, they begin with what they have now. If it was going on
-        /// before we came in, then with what they said last: they may not have heard of it either.
+        /// before we came in, then with what they said last: they may not have heard of it either. Older versions say
+        /// nothing about the total: then with what we have counted, unless we only just came in.
         void Begin(Counter c, long no, int mine, bool before = false)
         {
             c.No = no;
@@ -566,11 +567,14 @@ namespace PartySoundboard
             foreach (var p in peers.Values)
             {
                 var at = Of(p, c);
-                if (before && at.Said) continue;
+                if (before && at.Base >= 0 && (at.Said || !JustIn)) continue;
                 at.Base = p.Presses;
                 at.Said = false;
             }
         }
+
+        /// Whatever we hear of now was most likely going on already.
+        bool JustIn { get { return NowMs() - joinedMs < NewHereMs; } }
 
         static bool Possible(long m) { return m > 0 && m <= NowS() + 900; } // (clocks differ, and two can follow at once)
 
@@ -603,13 +607,13 @@ namespace PartySoundboard
                 bool news = false;
                 if (no > c.No && Possible(no))
                 {
-                    // The first one we hear of, and it began before we came in: we have been in it all along, even if
-                    // whoever knew of it was away until now. (Clocks differ, so soon after coming in it always counts as
-                    // that.) Otherwise we missed the start.
-                    bool first = !c.Synced && (no <= joinedAt || NowMs() - joinedMs < NewHereMs);
-                    if (!first) End(c, peer, b);
-                    Begin(c, no, first ? seqAtJoin : seq, first);
-                    news = !first;
+                    // It began before we came in: then we have been in it all along, even if whoever knew of it was away
+                    // until now. The first one we hear of right after coming in is like that too, whatever the clocks
+                    // say. Otherwise we missed the start.
+                    bool older = no <= joinedAt - Apart || (!c.Synced && JustIn);
+                    if (!older) End(c, peer, b);
+                    Begin(c, no, older ? seqAtJoin : seq, older);
+                    news = !older;
                 }
                 if (no == c.No)
                 {
@@ -1195,10 +1199,12 @@ namespace PartySoundboard
         void Say(string s) { var h = Info; if (h != null) h(s); }
         static void Fire(Action a) { if (a != null) a(); }
 
+        const int Apart = 300; // so many seconds PCs' clocks may differ
+
         public static bool Fresh(string t, long now)
         {
             long v;
-            return long.TryParse(t, out v) && Math.Abs(now - v) <= 300; // PCs' clocks may differ a little
+            return long.TryParse(t, out v) && Math.Abs(now - v) <= Apart;
         }
 
         public static string Clean(string name)

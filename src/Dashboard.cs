@@ -101,7 +101,7 @@ namespace PartySoundboard
             Hover();
         }
 
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); mouse = left = Nowhere; Hover(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); mouse = Nowhere; Hover(); }
 
         /// Another window is in front now: nothing shows here until the mouse really moves again.
         public void Forget() { if (mouse != Nowhere) left = mouse; mouse = Nowhere; }

@@ -323,7 +323,7 @@ namespace PartySoundboard
             Hover();
         }
 
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); mouse = left = Nowhere; Hover(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); mouse = Nowhere; Hover(); }
 
         /// Another window is in front now: nothing shows here until the mouse really moves again.
         public void Forget() { if (mouse != Nowhere) left = mouse; mouse = Nowhere; }
@@ -1409,7 +1409,7 @@ namespace PartySoundboard
         {
             StopMatchKey();
             double asked = Math.Abs((DateTime.UtcNow - totalAsked).TotalSeconds);
-            if (asked < .5) { totalAsked = DateTime.UtcNow; return; } // a double click is only one, and so is Enter held down
+            if (asked < .5) { totalAsked = DateTime.UtcNow; return; } // a double click is only one
             if (asked >= 6)
             {
                 totalAsked = DateTime.UtcNow;
@@ -1766,6 +1766,8 @@ namespace PartySoundboard
         {
             if (sounds.IsCapturing && sounds.TakeKey(ref m, keyData)) return true;
             if (matchWaits) return TakeMatchKey(ref m, keyData);
+            // Enter held down is one click, however slowly Windows repeats it: the second one can't be undone
+            if (keyData == Keys.Enter && (m.LParam.ToInt64() & 0x40000000) != 0 && btnTotal != null && m.HWnd == btnTotal.Handle) return true;
             return base.ProcessCmdKey(ref m, keyData);
         }
 

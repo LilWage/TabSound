@@ -1129,12 +1129,12 @@ namespace PartySoundboard
             if (FaceAt.Contains(Look.Units(e.X), Look.Units(e.Y))) Over(FaceAt, me, () => face); else Over(Rectangle.Empty, "", null);
         }
 
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); mouse = left = Nowhere; if (Over != null) Over(Rectangle.Empty, "", null); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); mouse = Nowhere; if (Over != null) Over(Rectangle.Empty, "", null); }
 
         static readonly Point Nowhere = new Point(-1, -1);
         Point mouse = Nowhere, left = Nowhere;
         /// Another window is in front now: nothing shows here until the mouse really moves again.
-        public void Forget() { left = mouse; }
+        public void Forget() { if (mouse != Nowhere) left = mouse; mouse = Nowhere; }
 
         /// Draws your picture again if it moves and shows something else by now.
         public void Step(long then, long now) { if (face != null && face.Moved(then, now)) Invalidate(Look.Px(Rectangle.Inflate(FaceAt, 1, 1))); }
