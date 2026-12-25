@@ -1013,7 +1013,7 @@ namespace PartySoundboard
 
             // "I'm here" fails once: said again, and friends see each circle
             var fin = new Giver("Fin", FakeRelay.Url, true); var gil = new Giver("Gil", FakeRelay.Url, true); var third = new Room(Room.NewCode()); fin.Net.AgainMs = 1500; gil.Net.Join(third); relay.Settled(gil.Box); foreach (var q in new[] { dan, eve }) q.Net.Dispose(); Thread.Sleep(1500);
-            relay.Broken = 1; fin.Net.Join(new Room(third.Code)); Ok("the first hello fails", Wait(() => fin.Box.Said.Any(x => x.StartsWith("The relay can't be reached")), 10000) && gil.Net.Friends().Count == 0);
+            relay.BrokenIn = third.Topic; /* Ann may still have somebody to answer in the other room */ relay.Broken = 1; fin.Net.Join(new Room(third.Code)); Ok("the first hello fails", Wait(() => fin.Box.Said.Any(x => x.StartsWith("The relay can't be reached")), 10000) && gil.Net.Friends().Count == 0);
             Ok("and is said again", Wait(() => fin.Net.Friends().Count == 1 && gil.Net.Friends().Count == 1, 15000)); relay.Settled(fin.Box, gil.Box); m0 = relay.Messages; Thread.Sleep(4000); Ok("only until it works", relay.Messages == m0);
             foreach (var q in new[] { ann, ben, cy, fin, gil }) q.Net.Dispose(); relay.Stop();
         }

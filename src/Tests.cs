@@ -29,7 +29,7 @@ namespace PartySoundboard
             readonly Dictionary<string, byte[]> files = new Dictionary<string, byte[]>();
             public string Put(byte[] b) { lock (files) { string n = "file" + files.Count + ".bin"; files[n] = b; Stored.Add(b); return n; } }
             public void Lose() { lock (files) foreach (var k in files.Keys.ToArray()) files[k] = null; }
-            public bool Down; public int SlowMs, Broken, LateMs; // Broken: so many messages fail; LateMs: how long the others take
+            public bool Down; public int SlowMs, Broken, LateMs; public string BrokenIn = ""; // Broken: so many messages fail, in this room if one is named; LateMs: how long the others take
             public void Cut() { Down = true; lock (lines) { foreach (var r in lines) try { r.Abort(); } catch (Exception) { } lines.Clear(); } }
             public bool Short;                                 // too fast, but not used up
             public DateTime Reset = DateTime.UtcNow;
@@ -81,7 +81,7 @@ namespace PartySoundboard
                     lock (lines) { Messages++; Tell("{\"id\":\"m" + ++next + "\",\"event\":\"message\",\"message\":\"" + c.Request.Headers["X-Message"] + "\"," + att + "}\n"); }
                     return;
                 }
-                if (c.Request.HttpMethod == "POST" && Interlocked.Decrement(ref Broken) >= 0) { c.Response.StatusCode = 500; c.Response.Close(); return; }
+                if (c.Request.HttpMethod == "POST" && c.Request.Url.AbsolutePath.EndsWith(BrokenIn) && Interlocked.Decrement(ref Broken) >= 0) { c.Response.StatusCode = 500; c.Response.Close(); return; }
                 if (c.Request.HttpMethod == "POST" && (Short || Interlocked.Decrement(ref Left) < 0))
                 {
                     string no = new StreamReader(c.Request.InputStream).ReadToEnd(); lock (lines) RefusedText.Add(no);
