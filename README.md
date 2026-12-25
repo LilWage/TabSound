@@ -51,7 +51,12 @@ it to do the same with a key while you are in a game; like the other keys, it wo
 **Reset total** sets both counters of everyone back to 0, for a new evening for example. It asks for a second click, because
 the old numbers can't be brought back.
 
-Only whoever made the room sees the buttons. While they aren't in the room, everyone does, also in rooms made before
+**Past matches**, on the card with the recent plays, lists how each match ended: when, and how many everyone who was in the
+room then had, the most first. Resetting the total adds a line with the totals as well. Hold the mouse over a line to see
+everyone. A match nobody pressed in, or of less than five seconds, isn't listed. Each PC notes this down for itself while it
+is in the room and keeps the last 200 lines in `history.txt` next to the program; delete that file to start over.
+
+Only whoever made the room sees the buttons for a reset. While they aren't in the room, everyone does, also in rooms made before
 v2.6; they show up about ten seconds after you come in. If their PC crashed, that can take a minute, and up to
 eleven when they were connected through the relay. Friends the relay can't reach at that moment hear of a new match later. Before the first new match, the counter starts when you come in. Friends with an older version are
 counted too, but don't see it; with v2.6 they see **Match**, and their **Total** isn't reset.
@@ -174,6 +179,7 @@ On GitHub, the version comes from the release's tag (like `v2.0`); otherwise fro
 | `SoundsWindow.cs` | the Sounds page |
 | `Look.cs` | the size of everything, the text, the colours and colour pairs, the dark window frame, and the buttons, switches, cards and fields it draws |
 | `Dashboard.cs` | the numbers, recent plays and pictures of the Room page |
+| `History.cs` | how past matches ended |
 | `Picture.cs` | the pictures of people: cutting your own, keeping friends' |
 | `Keys.cs` | noticing the keys |
 | `Sounds.cs` | sound files, playing them, and recording |

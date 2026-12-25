@@ -262,6 +262,9 @@ namespace PartySoundboard
         public event Action<string> Info;
         /// Who started a new match (null: not known), whether it was this PC, and whether the totals began again too.
         public event Action<string, bool, bool> MatchStarted;
+        /// What everyone had when a counter went back to 0; not for one that nobody told us about until we came in.
+        public event Action<Result> Ended;
+        readonly List<Result> ended = new List<Result>(); // to be told, outside of `gate`
 
         int session; // goes up with every join and leave, so whatever belongs to an earlier one ends
         bool Now(int mine) { return running && Interlocked.CompareExchange(ref session, 0, 0) == mine; }
@@ -519,9 +522,10 @@ namespace PartySoundboard
             lock (gate)
             {
                 m = Math.Max(NowS(), Math.Max(match.No, total.No) + 1);
+                End(match);
                 Begin(match, m, seq);
                 match.Synced = true;
-                if (all) { Begin(total, m, seq); total.Synced = true; }
+                if (all) { End(total); Begin(total, m, seq); total.Synced = true; }
             }
             // (older versions only start a new match then)
             Tell("RESET|" + Id + "|" + Clean(Name) + "|" + NowS() + "|" + m + (all ? "|all" : ""), r, false);
@@ -530,7 +534,24 @@ namespace PartySoundboard
             return true;
         }
 
-        void Started(string who, bool me, bool all) { var h = MatchStarted; if (h != null) h(who, me, all); }
+        void Started(string who, bool me, bool all)
+        {
+            Result[] over;
+            lock (gate) { over = ended.ToArray(); ended.Clear(); }
+            var h = MatchStarted;
+            if (h != null) h(who, me, all);
+            var e = Ended;
+            foreach (var r in over) { r.By = who == null ? "" : Clean(who); if (e != null) e(r); }
+        }
+
+        /// Call it inside `gate`, before Begin: what this counter shows for everyone now. Whoever we hear of a new one from
+        /// may have pressed since: `last` had `then` when it began.
+        void End(Counter c, Peer last = null, int then = 0)
+        {
+            var all = peers.Values.Select(p => new Score { Name = p.Name, Presses = p != last ? Since(p, Of(p, c)) : Of(p, c).Base < 0 ? 0 : Math.Max(0, Math.Min(then, p.Presses) - Of(p, c).Base) }).ToList();
+            all.Add(new Score { Name = Clean(Name), Presses = Math.Max(0, seq - c.Base) });
+            ended.Add(new Result { Total = c == total, Scores = Result.Sorted(all) });
+        }
 
         Begun Of(Peer p, Counter c) { return c == match ? p.InMatch : p.InTotal; }
 
@@ -575,6 +596,7 @@ namespace PartySoundboard
                 {
                     // the first thing we hear after coming in: it was going on already. Later: we missed the start.
                     bool first = !c.Synced && NowMs() - joinedMs < 30000;
+                    if (!first) End(c, peer, b);
                     Begin(c, no, first ? seqAtJoin : seq);
                     news = !first;
                 }
@@ -849,10 +871,11 @@ namespace PartySoundboard
                 lock (gate)
                 {
                     if (m <= match.No) return; // it comes twice, and someone could send an old one again
+                    End(match);
                     Begin(match, m, seq);
                     match.Synced = true;
                     all &= m > total.No;
-                    if (all) { Begin(total, m, seq); total.Synced = true; }
+                    if (all) { End(total); Begin(total, m, seq); total.Synced = true; }
                 }
                 Started(who, false, all);
                 Fire(Changed);

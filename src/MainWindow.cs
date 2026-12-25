@@ -449,6 +449,10 @@ namespace PartySoundboard
         readonly Album album;
         readonly HashSet<string> noPicture = new HashSet<string>(); // those that couldn't be had, until the next room
         readonly Dictionary<string, string> smaller = new Dictionary<string, string>(); // the small picture to a large one that isn't here
+        readonly History history;
+        PastMatches past;
+        Card recent;
+        RoundButton btnPast;
         readonly Closeup closeup = new Closeup();
         readonly System.Windows.Forms.Timer frames = new System.Windows.Forms.Timer { Interval = 40 }; // for pictures that move
         long drawnAt;
@@ -538,6 +542,7 @@ namespace PartySoundboard
 
             library = new Library(Path.Combine(Settings.Folder(), "sounds"));
             album = new Album(Settings.Folder());
+            history = new History(Settings.Folder());
             try
             {
                 // the whole folder was moved somewhere else
@@ -597,6 +602,7 @@ namespace PartySoundboard
             };
             net.Played += (who, me, s, extra, face) => Ui(() => OnPlayed(who, me, s, extra, face));
             net.MatchStarted += (who, me, all) => Ui(() => { RefreshFriends(); Status(Started(who, me, all, me && net.SomeWait), me && net.SomeWait); });
+            net.Ended += r => Ui(() => { if (!history.Add(r)) Status("The history couldn't be saved. Is the disk full?", true); past.Renew(); });
             net.Info += s => Ui(() => Status(s, true));
             net.Arrived += (s, data) => Ui(() => OnArrived(s, data));
             net.SetPicture(album.MyHash, album.MyLarge);
@@ -823,10 +829,15 @@ namespace PartySoundboard
             vol.Controls.Add(lblVol);
             pnlIn.Controls.Add(vol);
 
-            var recent = new Card(16, 356, 565, 176, "Recent plays");
+            recent = new Card(16, 356, 565, 176, "Recent plays");
             feed = new Feed(8, 36, 549, 4 * Feed.Row) { Pictures = (hash, me) => me ? album.Mine : FaceOf(hash) };
             feed.Over += (at, who, face) => Closer(feed, at, who, face);
             recent.Controls.Add(feed);
+            past = new PastMatches(history, 8, 36, 549, 4 * PastMatches.Row) { Visible = false };
+            recent.Controls.Add(past);
+            btnPast = Look.Btn("Past matches", 565 - 12 - 112, 5, 112, 26, false);
+            btnPast.Click += (s, e) => ShowPast(!past.Visible);
+            recent.Controls.Add(btnPast);
             pnlIn.Controls.Add(recent);
 
             cardOffer = new Card(591, 356, 269, 176, "Sounds from friends") { TitleX = 28 };
@@ -1137,7 +1148,7 @@ namespace PartySoundboard
             if (page == 2) btnFace.Step(then, now);
             if (page != 0 || net.Room == null) return;
             lstFriends.Step(then, now);
-            feed.Step(then, now);
+            if (feed.Visible) feed.Step(then, now);
             var p = offer == null ? null : FaceOf(offer.Picture);
             if (p != null && p.Moved(then, now)) cardOffer.Invalidate(Look.Px(Rectangle.Inflate(OfferFace, 1, 1)));
         }
@@ -1369,6 +1380,16 @@ namespace PartySoundboard
             else if (net.Looking) Status("Still looking for whoever made the room. Try again in a moment.", true);
             else if (net.ResetMatch()) matchAt = Environment.TickCount;
             else Status("Only whoever made the room can start a new match.", true);
+        }
+
+        /// What was played lately, or how the matches before this one ended.
+        void ShowPast(bool on)
+        {
+            closeup.Away();
+            past.Visible = on;
+            feed.Visible = !on;
+            recent.Title = recent.AccessibleName = on ? "Past matches" : "Recent plays";
+            btnPast.Text = on ? "Recent plays" : "Past matches";
         }
 
         /// The totals as well. The first click says what it does, the second one does it: there is no way back.

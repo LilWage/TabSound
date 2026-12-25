@@ -489,6 +489,37 @@ namespace PartySoundboard
             foreach (var q in all) q.Net.Dispose(); dee.Net.Dispose();
         }
 
+        /// How matches ended: noted down, saved, and shown.
+        static void HistoryChecks()
+        {
+            string dir = Temp("history"), file = Path.Combine(dir, "history.txt"); var day = new DateTime(2026, 3, 4, 20, 0, 0, DateTimeKind.Utc);
+            Func<int, bool, int, Result> result = (minute, total, n) => new Result { When = day.AddMinutes(minute), Total = total, By = "Ann", Scores = Result.Sorted(new[] { new Score { Name = "Ben", Presses = 1 }, new Score { Name = "Ann", Presses = n } }) };
+            var h = new History(dir); Ok("history: empty", h.Count == 0 && !File.Exists(file)); Ok("history: saves", h.Add(result(0, false, 5)) && h.Add(result(7, false, 0)) && h.Add(result(7, true, 5)) && h.Count == 3);
+            var again = new History(dir); Ok("history: the next time", again.Count == 3 && again[0].Total && again[0].When == day.AddMinutes(7) && again[1].Scores[0].Name == "Ben" && again[2].Scores[0].Name == "Ann" && again[2].Scores[0].Presses == 5 && again[2].Sum == 6 && again[2].By == "Ann" && again[2].When.Kind == DateTimeKind.Utc);
+            Ok("history: nothing of nothing", h.Add(new Result { When = day.AddMinutes(9), Scores = new[] { new Score { Name = "Ann" } } }) && h.Count == 3); var soon = result(7, false, 9); soon.When = soon.When.AddSeconds(4); Ok("history: nothing that short", h.Add(soon) && h.Count == 3);
+            string kept = File.ReadAllText(file); File.WriteAllText(file, "rubbish\r\n\r\n|||||\r\n2026-13-40 00:00:00|match|Ann|Ann|1\r\n2026-03-04 20:00:00|match|Ann\r\n2026-03-04 20:00:00|match|Ann|Ann\r\n2026-03-04 20:00:00|match|Ann|Ann|x\r\n2026-03-04 20:00:00|match|Ann|Ann|-1\r\n2026-03-04 20:00:00|party|Ann|Ann|1\r\n" + kept); Ok("history: rubbish is skipped", new History(dir).Count == 3);
+            for (int i = 0; i < 250; i++) h.Add(result(20 + i, false, i + 1)); again = new History(dir); Ok("history: the last 200", h.Count == 200 && again.Count == 200 && again[0].Sum == 251 && again[199].Sum == 52);
+            using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None)) { var no = new History(dir); Ok("history: in use", no.Count == 0 && !no.Add(result(900, false, 1)) && no.Count == 1); } Ok("history: and not lost by that", new History(dir).Count == 200);
+            string odd = new Result { When = day, By = "", Scores = new[] { new Score { Name = "\u4E16 x=1;y", Presses = 3 } } }.Save(); Ok("history: odd names", Result.Load(odd) != null && Result.Load(odd).Scores[0].Name == "\u4E16 x=1;y" && Result.Load(odd).By == "");
+            using (var list = new PastMatches(h, 0, 0, 549, 128)) using (var pic = new Bitmap(549, 128)) { list.CreateControl(); list.DrawToBitmap(pic, new Rectangle(0, 0, 549, 128)); list.ScrollBy(3); Ok("history: scrolls", list.TopRow == 3); list.ScrollBy(999); Ok("history: to its end", list.TopRow == 196); list.ScrollBy(-999); Ok("history: and back", list.TopRow == 0); }
+            Directory.Delete(dir, true);
+
+            // everyone notes the same, whether they are connected directly or not
+            var room = new Room(Room.NewCode()); var ann = new Box("Ann", "memory", true, false); var ben = new Box("Ben", "memory", true, false); var cy = new Box("Cy", "memory", true, true); var all = new[] { ann, ben, cy }; var noted = new List<string>();
+            foreach (var q in all) { var q2 = q; q.Net.Ended += r => { lock (noted) noted.Add(q2.Net.Name + ": " + (r.Total ? "total " : "match ") + string.Join(" ", r.Scores.Select(x => x.Name + x.Presses)) + " by " + r.By); }; }
+            Func<string, bool> has = x => { lock (noted) return noted.Contains(x); }; Func<string> dump = () => { lock (noted) return string.Join(" / ", noted); };
+            ann.Net.Join(room, true); ben.Net.Join(new Room(room.Code)); cy.Net.Join(new Room(room.Code)); Wait(() => all.All(q => q.Net.Friends().Count == 2), 8000);
+            foreach (var q in new[] { ben, ann, ben, cy }) { q.Net.Play(); Thread.Sleep(450); } Wait(() => all.All(q => q.Net.Match + q.Net.Friends().Sum(f => f.Match) == 4), 5000);
+            ann.Net.ResetMatch(); Ok("history: all three note it: " + dump(), Wait(() => all.All(q => has(q.Net.Name + ": match Ben2 Ann1 Cy1 by Ann")), 5000)); Thread.Sleep(300); lock (noted) { Ok("history: once each", noted.Count == 3); noted.Clear(); }
+            cy.Net.Play(); Thread.Sleep(450); Wait(() => all.All(q => q.Net.Match + q.Net.Friends().Sum(f => f.Match) == 1), 5000); ann.Net.ResetMatch(true); Ok("history: the totals as well: " + dump(), Wait(() => all.All(q => has(q.Net.Name + ": match Cy1 Ann0 Ben0 by Ann") && has(q.Net.Name + ": total Ben2 Cy2 Ann1 by Ann")), 5000)); Thread.Sleep(300); lock (noted) { Ok("history: both once", noted.Count == 6); noted.Clear(); }
+            // a new match we only hear of with somebody's next press: that one doesn't belong to the old match
+            Action<string> toAnn = t => ann.Net.FromRelay(room.Topic, Convert.ToBase64String(room.Seal(Encoding.UTF8.GetBytes(t)))); long no2 = Net.NowS() + 300; string kim = "00000000000000cc";
+            toAnn("HERE|" + kim + "|Kim|-|-|" + Net.NowS() + "|4|||" + (no2 - 1) + ".0.0"); lock (noted) noted.Clear(); toAnn("PLAY|" + kim + "|Kim|6|" + Net.NowS() + "||" + no2 + ".5.0"); Ok("history: heard of late: " + dump(), has("Ann: match Kim5 Ann0 Ben0 Cy0 by "));
+            // nothing about a match that was going on before one came in
+            ann.Net.Play(); Thread.Sleep(600); /* now the others know of it too */ var dee = new Box("Dee", "memory", true, false); int notes = 0; dee.Net.Ended += r => Interlocked.Increment(ref notes); dee.Net.Join(new Room(room.Code)); Wait(() => dee.Net.Friends().Count == 3, 8000); Thread.Sleep(500); Ok("history: not of what was before", notes == 0);
+            foreach (var q in all) q.Net.Dispose(); dee.Net.Dispose();
+        }
+
         /// Something like a photo: a person in front of a wall.
         static Bitmap Someone(int w, int h, Color wall, Color shirt)
         {
@@ -508,6 +539,7 @@ namespace PartySoundboard
             try
             {
                 File.WriteAllText(ini, "name=Ann\r\nvolume=0"); const string code = "K7Q2-M9XD-4PTW"; byte[] face;
+                string ago = DateTime.UtcNow.AddMinutes(-9).ToString("yyyy-MM-dd HH:mm:ss"); File.WriteAllLines(Path.Combine(data, "history.txt"), new[] { "2026-01-30 21:10:00|match|Ann|Ben|31|Ann|28|Chris|12|Dee|7|Emma|5|Finn|3|Gus|1|Hal|0", "2026-01-30 21:24:00|match||Ann|9|Ben|9", "2026-01-30 21:24:00|total|Ann|Ben|40|Ann|37|Chris|12", ago + "|match|Ann|" + new string('\u4E16', 24) + "|14|Ann|6", ago + "|total|Ann|Ann|1" });
                 using (var pic = Someone(96, 96, Color.SteelBlue, Color.Gold)) using (var small = Picture.Draw(pic, new RectangleF(0, 0, 96, 96), 96, 96)) face = Picture.ToBytes(small); string h = SoundFormat.Hash(face);
                 var f = new MainForm(new[] { "--local" }); f.Show(); PumpFor(200); f.JoinRoom(new Room(code)); Func<int, string> row = i => f.List.Rows.Length > i && f.List.Rows[i].Length > 3 ? f.List.Rows[i][3] : "?";
                 var ben = new Giver("Ben", "memory", false); ben.Files[h] = face; ben.Net.SetPicture(h); ben.Net.Join(new Room(code));
@@ -529,7 +561,7 @@ namespace PartySoundboard
                 byte[] moves = LargePicture.FromGif(RedToBlue(), new RectangleF(10, 0, 20, 20), 40); string mh = SoundFormat.Hash(moves); f.ShowPage(0); ben.Files[mh] = moves; ben.Net.SetPicture(h, Picture.LargeRef(mh, moves.Length));
                 Ok("gif: Ben's shows", PumpUntil(() => row(1) == mh && File.Exists(Path.Combine(Path.Combine(data, "pictures"), mh + ".big")), 10000));
                 // the mouse on a picture, and away from it again
-                Func<int, int> px = Look.Px; Action<Control, int, int> mouse = (c, x, y) => Mouse(c, 0x200, false, px(x), px(y)); Action<Control> leave = c => SendMessageW(c.Handle, 0x2A3, IntPtr.Zero, IntPtr.Zero); var near = f.Closeup;
+                Func<int, int> px = u => Look.Px(u); Action<Control, int, int> mouse = (c, x, y) => Mouse(c, 0x200, false, px(x), px(y)); Action<Control> leave = c => SendMessageW(c.Handle, 0x2A3, IntPtr.Zero, IntPtr.Zero); var near = f.Closeup;
                 mouse(f.List, 15, FriendList.HeadRow + FriendList.Row + 18); Ok("closer: Ben's: " + near.AccessibleName, near.Visible && near.AccessibleName == "Ben's picture" && f.ClientRectangle.Contains(near.Bounds)); mouse(f.List, 200, FriendList.HeadRow + FriendList.Row + 18); Ok("closer: not beside it", !near.Visible);
                 mouse(f.List, 15, FriendList.HeadRow + 18); Ok("closer: mine: " + near.AccessibleName, near.Visible && near.AccessibleName == "Ann's picture"); mouse(f.List, 15, 5); Ok("closer: not on the titles", !near.Visible); mouse(f.List, 15, FriendList.HeadRow + 3 * FriendList.Row + 5); Ok("closer: nobody there", !near.Visible);
                 mouse(f.List, 15, FriendList.HeadRow + FriendList.Row + 18); leave(f.List); Ok("closer: gone with the mouse", !near.Visible); mouse(f.List, 15, FriendList.HeadRow + FriendList.Row + 18); f.ShowPage(2); Ok("closer: gone with the page", !near.Visible);
@@ -556,6 +588,10 @@ namespace PartySoundboard
                         PumpFor(30); foreach (var t in TooLong(f)) Ok("text fits (faces, " + what + ", " + at + "): " + t, false); foreach (var t in Covered(f)) Ok("faces, " + what + ", " + at + ", " + t, false);
                         if (pictures != null && k <= 2) SavePage(f, Path.Combine(pictures, "faces " + what + " " + (int)Math.Round(k * 100) + ".png"));
                         if (what != "room") continue;
+                        if (pictures != null && k <= 2)
+                        {
+                            Press(f, All(f).First(c => c.Text == "Past matches")); PumpFor(30); foreach (var t in Covered(f)) Ok("past matches, " + at + ", " + t, false); SavePage(f, Path.Combine(pictures, "past matches " + (int)Math.Round(k * 100) + ".png")); Press(f, All(f).First(c => c.Text == "Recent plays"));
+                        }
                         mouse(f.List, 15, FriendList.HeadRow + 18); Ok("closer: inside the window at " + at, near.Visible && f.ClientRectangle.Contains(near.Bounds) && near.Width == Look.Px(176));
                         if (pictures != null && k <= 2) { mouse(f.List, 15, FriendList.HeadRow + 18); SavePage(f, Path.Combine(pictures, "closer " + (int)Math.Round(k * 100) + ".png")); } leave(f.List);
                     }
@@ -1016,6 +1052,9 @@ namespace PartySoundboard
                 // the totals too: asks first, and a double click is only one
                 var zero = find(f, "Reset total"); Press(f, zero); Ok("total: asks first: " + f.StatusText, f.StatusText.StartsWith("Set everyone's match and total to 0?") && f.List.Rows.Any(r => r[2] == "1")); Press(f, zero); Ok("total: a double click is one", f.List.Rows.Any(r => r[2] == "1")); foreach (var t in TooLong(f)) Ok("total: " + t, false);
                 PumpFor(700); Press(f, zero); Ok("total: the button: " + f.StatusText, PumpUntil(() => f.List.Rows.All(r => r[2] == "0" && r[4] == "0") && f.StatusText == "All counters start at 0." && friends.All(q => q.Net.Friends().All(x => x.Presses == 0)), 5000)); still("totals reset");
+                // and how it ended, in place of the recent plays
+                Control swap = find(f, "Past matches"); var past = All(f).OfType<PastMatches>().Single(); var plays = All(f).OfType<Feed>().Single(); Ok("history: hidden at first", !past.Visible && plays.Visible); string[] lines = File.ReadAllLines(Path.Combine(data, "history.txt")); Ok("history: noted: " + string.Join(" / ", lines), lines.Length == 2 && lines[0].Contains("|match|Ann|Friend 1|1|") && lines[1].Contains("|total|Ann|Friend 1|1|"));
+                Press(f, swap); Ok("history: shows", past.Visible && !plays.Visible && swap.Text == "Recent plays" && past.AccessibilityObject.GetChildCount() == 2 && past.AccessibilityObject.GetChild(0).Name.StartsWith("Total until ")); still("past matches"); Press(f, swap); Ok("history: and back", !past.Visible && plays.Visible && swap.Text == "Past matches"); still("recent plays");
                 Ok("delay of the friend on the relay: " + string.Join(" / ", f.List.Rows.Select(r => r[1])), PumpUntil(() => f.List.Rows.Any(r => r[1].StartsWith("through the relay, ") && r[1].EndsWith(" ms")), 10000));
                 Press(f, mkey); Ok("waits for its key", mkey.Text == "Press keys…"); Type(f, 0x4D); Ok("a plain letter for it: " + f.StatusText, mkey.Text == "Press keys…" && f.StatusText.StartsWith("Hold Ctrl")); Type(f, 0x09); Ok("Tab for it: " + f.StatusText, f.StatusText.StartsWith("Tab plays"));
                 Type(f, 0x78, 0x11); Ok("ctrl+F9: " + f.StatusText, mkey.Text == "Ctrl+F9" && f.MatchKey.Name == "Ctrl+F9" && Settings.Load().MatchKey == f.MatchKey.Save()); foreach (var t in TooLong(f).Concat(Covered(f))) Ok("the key for a match: " + t, false);

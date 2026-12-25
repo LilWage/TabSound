@@ -521,7 +521,7 @@ namespace PartySoundboard
             catch (Exception) { return false; }
         }
 
-        static void Write(string path, byte[] b)
+        internal static void Write(string path, byte[] b)
         {
             string part = path + ".part"; // never half a file
             File.WriteAllBytes(part, b);
