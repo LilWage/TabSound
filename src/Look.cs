@@ -565,6 +565,18 @@ namespace PartySoundboard
         static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
         [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
         static extern int SetWindowTheme(IntPtr hwnd, string app, string list);
+        [DllImport("user32.dll")]
+        static extern bool SystemParametersInfoW(int what, int n, out int value, int save);
+
+        /// False if Windows is set to show no animations (Settings, Accessibility, Visual effects).
+        public static bool Moves
+        {
+            get
+            {
+                int on;
+                return SystemInformation.UIEffectsEnabled && (!SystemParametersInfoW(0x1042, 0, out on, 0) || on != 0); // SPI_GETCLIENTAREAANIMATION
+            }
+        }
 
         /// A black title bar (Windows 10 1809 and later) with round corners on Windows 11. Older Windows keeps its usual frame.
         public static void Frame(Form f)
@@ -1091,14 +1103,41 @@ namespace PartySoundboard
                 value = value ?? "";
                 if (me == value) return;
                 me = value;
-                tip.SetToolTip(this, me == "" ? "No name yet: set it in Settings" : me + ", that's you");
+                Tip();
                 Invalidate(); // the picture at the foot
             }
         }
 
         Portrait face;
         /// Your own picture; null for the first letter of your name.
-        public Portrait Face { set { face = value; Invalidate(); } }
+        public Portrait Face { set { face = value; Tip(); Invalidate(); } }
+
+        /// Not over a picture: that shows up close then, with the name.
+        void Tip() { tip.SetToolTip(this, face != null ? "" : me == "" ? "No name yet: set it in Settings" : me + ", that's you"); }
+
+        /// Your picture is under the mouse: where it is; nothing when it no longer is.
+        public event Action<Rectangle, string, Func<Portrait>> Over;
+        Rectangle FaceAt { get { return new Rectangle(17, Look.Units(Height) - 44, 30, 30); } }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            bool still = e.Location == left; // Windows says so too when only something above it went away
+            mouse = e.Location;
+            if (Over == null || still) return;
+            left = Nowhere;
+            if (FaceAt.Contains(Look.Units(e.X), Look.Units(e.Y))) Over(FaceAt, me, () => face); else Over(Rectangle.Empty, "", null);
+        }
+
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); mouse = Nowhere; if (Over != null) Over(Rectangle.Empty, "", null); }
+
+        static readonly Point Nowhere = new Point(-1, -1);
+        Point mouse = Nowhere, left = Nowhere;
+        /// Another window is in front now: nothing shows here until the mouse really moves again.
+        public void Forget() { if (mouse != Nowhere) left = mouse; mouse = Nowhere; }
+
+        /// Draws your picture again if it moves and shows something else by now.
+        public void Step(long then, long now) { if (face != null && face.Moved(then, now)) Invalidate(Look.Px(Rectangle.Inflate(FaceAt, 1, 1))); }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -1114,7 +1153,7 @@ namespace PartySoundboard
                 float h = p.On ? 32 : 12;
                 Look.Fill(g, Look.Head, new RectangleF(-4, Look.At(p).Top + (Look.At(p).Height - h) / 2, 8, h), 4);
             }
-            Look.Face(g, me == "" ? "?" : me, true, new RectangleF(17, H - 44, 30, 30), letter, face);
+            Look.Face(g, me == "" ? "?" : me, true, FaceAt, letter, face);
         }
     }
 

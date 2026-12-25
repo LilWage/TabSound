@@ -44,6 +44,7 @@ namespace PartySoundboard
         long servesAt;
         SoundRef[] mine = new SoundRef[0];
         string picture = ""; // the hash of our own picture
+        SoundRef large;      // and the larger one, for friends whose version can show it
         readonly Queue<DateTime> pictureAsks = new Queue<DateTime>();
         public int PicturesAnHour = 20; // each request can cost a relay message, and friends could change theirs all the time
         DateTime mineChanged = DateTime.MinValue;
@@ -66,28 +67,34 @@ namespace PartySoundboard
             }
         }
 
-        /// The hash of our own picture, for friends to fetch; "" for none.
-        public void SetPicture(string hash)
+        /// The hash of our own picture, for friends to fetch, and the larger one; "" and null for none.
+        public void SetPicture(string hash, SoundRef big = null)
         {
             lock (gate)
             {
-                if (picture == (hash ?? "")) return;
+                if (picture == (hash ?? "") && Picture.PackLarge(large) == Picture.PackLarge(big)) return;
                 picture = hash ?? "";
+                large = big;
                 mineChanged = DateTime.UtcNow;
             }
         }
 
-        static bool IsPicture(SoundRef s) { return s.Ext == Picture.Ext; }
-        static bool Has(Peer p, SoundRef s) { return IsPicture(s) ? p.Picture == s.Hash : p.Sounds.Any(x => x.Hash == s.Hash); }
+        static bool Has(Peer p, SoundRef s)
+        {
+            return s.Ext == Picture.Ext ? p.Picture == s.Hash : s.Ext == Picture.LargeExt ? p.Large != null && p.Large.Hash == s.Hash : p.Sounds.Any(x => x.Hash == s.Hash);
+        }
+
+        /// The best picture somebody has, as its hash.
+        static string Face(Peer p) { var big = p.Large; return big != null ? big.Hash : p.Picture; }
 
         public List<Offer> Shared()
         {
             lock (gate)
-                return peers.Values.Where(p => p.Sounds.Length > 0).Select(p => new Offer { Id = p.Id, Name = p.Name, Sounds = p.Sounds, Picture = p.Picture }).OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ThenBy(x => x.Id).ToList();
+                return peers.Values.Where(p => p.Sounds.Length > 0).Select(p => new Offer { Id = p.Id, Name = p.Name, Sounds = p.Sounds, Picture = Face(p) }).OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ThenBy(x => x.Id).ToList();
         }
 
         /// How many sounds are on their way.
-        public int Waiting { get { lock (gate) return wishes.Values.Count(w => !IsPicture(w.Sound)); } }
+        public int Waiting { get { lock (gate) return wishes.Values.Count(w => !Picture.Is(w.Sound)); } }
         public bool IsWaiting(string hash) { lock (gate) return wishes.ContainsKey(hash); }
 
         /// "Accept".
@@ -127,7 +134,7 @@ namespace PartySoundboard
                         fetch.Add(new KeyValuePair<Wish, string>(w, l.Url));
                         continue;
                     }
-                    bool pic = IsPicture(w.Sound);
+                    bool pic = Picture.Is(w.Sound);
                     if (pic && !peers.Values.Any(p => Has(p, w.Sound))) { wishes.Remove(w.Sound.Hash); continue; } // gone, or has another one now
                     if (w.Tries >= (pic ? 3 : 5)) // longer than a slow upload may take
                     {
@@ -182,7 +189,7 @@ namespace PartySoundboard
                 string h = hash, again = null;
                 lock (gate)
                 {
-                    if (!SoundRef.IsHash(h) || (h != picture && !mine.Any(x => x.Hash == h))) continue;
+                    if (!SoundRef.IsHash(h) || (h != picture && (large == null || h != large.Hash) && !mine.Any(x => x.Hash == h))) continue;
                     DateTime last;
                     if (served.TryGetValue(h, out last) && (DateTime.UtcNow - last).TotalMilliseconds < RetryMs / 5) continue; // the same request, or several at once
                     long t = NowMs();
@@ -206,7 +213,7 @@ namespace PartySoundboard
             string what = "A sound";
             try
             {
-                lock (gate) if (hash == picture) what = "Your picture";
+                lock (gate) if (hash == picture || (large != null && hash == large.Hash)) what = "Your picture";
                 byte[] data = ReadMine == null ? null : ReadMine(hash);
                 if (data == null || SoundFormat.Hash(data) != hash)
                 {
@@ -292,11 +299,11 @@ namespace PartySoundboard
                 byte[] data = null;
                 try
                 {
-                    byte[] box = RelayBase == "memory" ? MemoryRelay.Download(url) : Download(url, IsPicture(w.Sound) ? Picture.Size + 1024 : SoundFormat.MaxSize + 1024);
+                    byte[] box = RelayBase == "memory" ? MemoryRelay.Download(url) : Download(url, (Picture.Is(w.Sound) ? w.Sound.Size : SoundFormat.MaxSize) + 1024);
                     data = r.Open(box);
                 }
                 catch { }
-                bool good = data != null && data.Length == w.Sound.Size && SoundFormat.Hash(data) == w.Sound.Hash && (IsPicture(w.Sound) ? data.Length == Picture.Size : SoundFormat.Of(data) == w.Sound.Ext);
+                bool good = data != null && data.Length == w.Sound.Size && SoundFormat.Hash(data) == w.Sound.Hash && (Picture.Is(w.Sound) ? Picture.Good(w.Sound, data) : SoundFormat.Of(data) == w.Sound.Ext);
                 lock (gate)
                 {
                     Wish now;

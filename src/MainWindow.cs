@@ -285,6 +285,10 @@ namespace PartySoundboard
         public string[][] Rows { get { return rows; } }
         /// The picture with this hash; null for the first letter.
         public Func<string, Portrait> Pictures = hash => null;
+        /// The picture under the mouse: where it is, whose, and how to get it; nothing if there is none.
+        public event Action<Rectangle, string, Func<Portrait>> Over;
+        static readonly Point Nowhere = new Point(-1, -1);
+        Point mouse = Nowhere, left = Nowhere;
         public int TopRow { get { return top; } }
         int Visible1 { get { return Math.Max(1, (Look.Units(Height) - HeadRow) / Row); } }
         int MaxTop { get { return Math.Max(0, rows.Length - Visible1); } }
@@ -295,6 +299,7 @@ namespace PartySoundboard
             rows = r;
             top = Math.Min(top, MaxTop);
             Invalidate();
+            if (mouse != Nowhere) Hover(); // perhaps somebody else is under it now
         }
 
         public void ScrollBy(int n)
@@ -303,6 +308,42 @@ namespace PartySoundboard
             if (t == top) return;
             top = t;
             Invalidate();
+            if (mouse != Nowhere) Hover();
+        }
+
+        static Rectangle FaceAt(int line) { return new Rectangle(4, HeadRow + line * Row + (Row - 22) / 2, 22, 22); }
+        Func<Portrait> PictureOf(string hash) { return () => Pictures(hash); }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (e.Location == left) return; // Windows says so too when only something above it went away
+            left = Nowhere;
+            mouse = e.Location;
+            Hover();
+        }
+
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); mouse = Nowhere; Hover(); }
+
+        /// Another window is in front now: nothing shows here until the mouse really moves again.
+        public void Forget() { if (mouse != Nowhere) left = mouse; mouse = Nowhere; }
+
+        void Hover()
+        {
+            if (Over == null) return;
+            int x = Look.Units(mouse.X), y = Look.Units(mouse.Y), line = mouse == Nowhere || x < 0 || x > 30 || y < HeadRow ? -1 : (y - HeadRow) / Row;
+            if (line < 0 || line >= Visible1 || top + line >= rows.Length || rows[top + line].Length < 4) Over(Rectangle.Empty, "", null);
+            else Over(FaceAt(line), rows[top + line][0].Substring(1), PictureOf(rows[top + line][3]));
+        }
+
+        /// Draws the pictures again that move and show something else by now.
+        public void Step(long then, long now)
+        {
+            for (int i = 0; i < Visible1 && top + i < rows.Length; i++)
+            {
+                var p = rows[top + i].Length < 4 ? null : Pictures(rows[top + i][3]);
+                if (p != null && p.Moved(then, now)) Invalidate(Look.Px(Rectangle.Inflate(FaceAt(i), 1, 1)));
+            }
         }
 
         protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); ScrollBy(-Math.Sign(e.Delta)); }
@@ -314,19 +355,12 @@ namespace PartySoundboard
             if (x <= 12 && y > HeadRow) ScrollBy(y < (Look.Units(Height) + HeadRow) / 2 ? -1 : 1); // on the bar
         }
 
-        /// "direct, 18 ms" becomes Direct and 18 ms; the relay has no delay to show.
+        /// "direct, 18 ms" becomes Direct and 18 ms.
         static void Split(string how, out string kind, out string delay)
         {
-            delay = "–";
-            if (how == "you") { kind = "This PC"; return; }
-            if (how.StartsWith("direct"))
-            {
-                kind = "Direct";
-                int comma = how.IndexOf(", ");
-                if (comma > 0) delay = how.Substring(comma + 2);
-                return;
-            }
-            kind = how.StartsWith("relay back") ? "R" + how.Substring(1) : "Via relay";
+            int comma = how.IndexOf(", ");
+            delay = comma > 0 ? how.Substring(comma + 2) : "–";
+            kind = how == "you" ? "This PC" : how.StartsWith("direct") ? "Direct" : how.StartsWith("relay back") ? "R" + how.Substring(1) : "Via relay";
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -352,7 +386,7 @@ namespace PartySoundboard
                 string name = t[0].Substring(1), kind, delay;
                 bool me = t[1] == "you", direct = t[0][0] == '●';
                 Split(t[1], out kind, out delay);
-                Look.Face(g, name, me, new RectangleF(4, y + (Row - 22) / 2f, 22, 22), letter, t.Length > 3 ? Pictures(t[3]) : null);
+                Look.Face(g, name, me, FaceAt(i), letter, t.Length > 3 ? Pictures(t[3]) : null);
                 int nw = Math.Min(Look.Width(g, name, Font), c1 - 40 - (me ? 40 : 0));
                 Look.Draw(g, name, Font, new Rectangle(34, y, nw + 1, Row), Look.Fg, f);
                 if (me) Look.Draw(g, "(you)", small, new Rectangle(34 + nw + 6, y, 40, Row), Look.Dim, f);
@@ -425,6 +459,15 @@ namespace PartySoundboard
         readonly Library library;
         readonly Album album;
         readonly HashSet<string> noPicture = new HashSet<string>(); // those that couldn't be had, until the next room
+        readonly Dictionary<string, string> smaller = new Dictionary<string, string>(); // the small picture to a large one that isn't here
+        static readonly Font offerLetter = Look.Bold(10f);
+        readonly History history;
+        PastMatches past;
+        Card recent;
+        RoundButton btnPast;
+        readonly Closeup closeup = new Closeup();
+        readonly System.Windows.Forms.Timer frames = new System.Windows.Forms.Timer { Interval = 40 }; // for pictures that move
+        long drawnAt;
         readonly Binding[] keys = Enumerable.Range(0, SoundsWindow.Rows).Select(_ => new Binding()).ToArray();
         readonly string screenshot;
         readonly bool local;
@@ -448,7 +491,8 @@ namespace PartySoundboard
         Feed feed;
         Bar getting;
         Button btnUpdate, btnYes, btnNo, btnAdd;
-        RoundButton btnMatch, btnMatchKey;
+        RoundButton btnMatch, btnMatchKey, btnTotal;
+        DateTime totalAsked = DateTime.MinValue;
         Combo matchKey;
         bool matchWaits; // for its key
         Swatch[] swatches;
@@ -510,6 +554,7 @@ namespace PartySoundboard
 
             library = new Library(Path.Combine(Settings.Folder(), "sounds"));
             album = new Album(Settings.Folder());
+            history = new History(Settings.Folder());
             try
             {
                 // the whole folder was moved somewhere else
@@ -553,7 +598,11 @@ namespace PartySoundboard
             cfg.Trouble = () => Status(cfg.Unread ? "Your settings couldn't be read. Restart the app." : "Settings couldn't be saved: the file is in use.", true);
             if (cfg.Unread) cfg.Trouble();
             Look.Changed += Recolour;
-            Deactivate += (s, e) => { sounds.Stop(); StopMatchKey(); };
+            Deactivate += (s, e) => { sounds.Stop(); StopMatchKey(); lstFriends.Forget(); feed.Forget(); rail.Forget(); closeup.Away(); frames.Stop(); };
+            // pictures move only while the window is in front or the mouse is on one, so that a game keeps the PC to itself
+            Activated += (s, e) => { Portrait.Calm = !Look.Moves; frames.Start(); };
+            closeup.VisibleChanged += (s, e) => { if (closeup.Visible) frames.Start(); else if (ActiveForm != this) frames.Stop(); };
+            frames.Tick += (s, e) => MovePictures();
             Activated += (s, e) => Ui(() => { if (dpi != 0 && Look.Dpi(this) != dpi && WindowState == FormWindowState.Normal) Suit(Look.Dpi(this), Screen.FromControl(this).WorkingArea); }); // changed while it was minimized
 
             net.Name = Net.Clean(cfg.Name);
@@ -564,13 +613,16 @@ namespace PartySoundboard
                 if (!Ui(() => { Interlocked.Exchange(ref refreshing, 0); RefreshFriends(); RefreshOffers(); })) Interlocked.Exchange(ref refreshing, 0);
             };
             net.Played += (who, me, s, extra, face) => Ui(() => OnPlayed(who, me, s, extra, face));
-            net.MatchStarted += (who, me) => Ui(() => { RefreshFriends(); if (me && net.SomeWait) Status("New match. Some friends hear of it when the relay is back.", true); else Status(me ? "New match: everyone starts at 0." : who == null ? "A new match started." : who + " started a new match.", false); });
+            net.MatchStarted += (who, me, all) => Ui(() => { RefreshFriends(); Status(Started(who, me, all, me && net.SomeWait), me && net.SomeWait); });
+            net.Ended += r => Ui(() => { if (!history.Add(r)) Status("The history couldn't be saved. Is the disk full?", true); past.Renew(); });
             net.Info += s => Ui(() => Status(s, true));
             net.Arrived += (s, data) => Ui(() => OnArrived(s, data));
-            net.SetPicture(album.MyHash);
+            net.SetPicture(album.MyHash, album.MyLarge);
             net.ReadMine = hash =>
             {
                 if (hash == album.MyHash) return album.MyBytes;
+                var large = album.MyLarge;
+                if (large != null && hash == large.Hash) return album.MyLargeBytes;
                 var m = main;
                 var f = m != null && m.Ref.Hash == hash ? m : library.Find(hash);
                 return f == null ? null : library.Bytes(f.Path);
@@ -617,7 +669,9 @@ namespace PartySoundboard
             rail.Controls.Add(swLive);
             rail.Me = Net.Clean(cfg.Name);
             rail.Face = album.Mine;
+            rail.Over += (at, who, face) => Closer(rail, at, who, face);
             Controls.Add(rail);
+            Controls.Add(closeup);
 
             // the page's name, and next to it what just happened
             lblTitle = Look.Line(80, 13, 120, 30, 13.5f, Look.Head);
@@ -649,6 +703,8 @@ namespace PartySoundboard
             tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ShowUp(); };
             tray.BalloonTipClicked += (s, e) => ShowUp();
         }
+
+        const int MatchX = 565 - 12 - 100 - 108; // the button New match, in the card with the people
 
         void BuildRoom(Panel p)
         {
@@ -723,19 +779,24 @@ namespace PartySoundboard
 
             var people = new Card(16, 132, 565, 214, "People");
             lstFriends = new FriendList { Location = new Point(8, 34), Size = new Size(549, FriendList.HeadRow + 4 * FriendList.Row + 4), ForeColor = Look.Fg, Font = Look.Body(9.75f), AccessibleName = "People in the room", Pictures = FaceOf };
+            lstFriends.Over += (at, who, face) => Closer(lstFriends, at, who, face);
             people.Controls.Add(lstFriends);
             // for whoever made the room: everyone's match counter back to 0, also with a key during a game
-            btnMatchKey = Look.Btn("", 565 - 12 - 100 - 8 - 124, 5, 124, 26, false);
+            btnMatchKey = Look.Btn("", MatchX - 8 - 124, 5, 124, 26, false);
             btnMatchKey.Kind = RoundButton.Kinds.Key;
             btnMatchKey.Font = Look.Mono(8.25f, true);
             btnMatchKey.AutoEllipsis = true;
             btnMatchKey.Click += (s, e) => { if (matchWaits) StopMatchKey(); else WaitForMatchKey(); };
             btnMatchKey.Leave += (s, e) => StopMatchKey();
             people.Controls.Add(btnMatchKey);
-            btnMatch = Look.Btn("New match", 565 - 12 - 100, 5, 100, 26, false);
+            btnMatch = Look.Btn("New match", MatchX, 5, 100, 26, false);
             btnMatch.AccessibleName = "New match: everyone's match counter starts at 0";
             btnMatch.Click += (s, e) => NewMatch();
             people.Controls.Add(btnMatch);
+            btnTotal = Look.Btn("Reset total", MatchX + 108, 5, 100, 26, false);
+            btnTotal.AccessibleName = "Reset total: everyone's match and total counters start at 0";
+            btnTotal.Click += (s, e) => AskNewTotal();
+            people.Controls.Add(btnTotal);
             ShowMatchKey();
             pnlIn.Controls.Add(people);
 
@@ -780,9 +841,15 @@ namespace PartySoundboard
             vol.Controls.Add(lblVol);
             pnlIn.Controls.Add(vol);
 
-            var recent = new Card(16, 356, 565, 176, "Recent plays");
+            recent = new Card(16, 356, 565, 176, "Recent plays");
             feed = new Feed(8, 36, 549, 4 * Feed.Row) { Pictures = (hash, me) => me ? album.Mine : FaceOf(hash) };
+            feed.Over += (at, who, face) => Closer(feed, at, who, face);
             recent.Controls.Add(feed);
+            past = new PastMatches(history, 8, 36, 549, 4 * PastMatches.Row) { Visible = false };
+            recent.Controls.Add(past);
+            btnPast = Look.Btn("Past matches", 565 - 12 - 112, 5, 112, 26, false);
+            btnPast.Click += (s, e) => ShowPast(!past.Visible);
+            recent.Controls.Add(btnPast);
             pnlIn.Controls.Add(recent);
 
             cardOffer = new Card(591, 356, 269, 176, "Sounds from friends") { TitleX = 28 };
@@ -791,7 +858,7 @@ namespace PartySoundboard
                 var g = e.Graphics;
                 Color dot = offer != null ? Look.Warn : net.Waiting > 0 ? Look.Acc : Look.Faint;
                 using (var b = new SolidBrush(dot)) g.FillEllipse(b, 13, 15, 8, 8);
-                if (offer != null) Look.Face(g, offer.Name, false, new RectangleF(12, 42, 30, 30), Look.Bold(10f), FaceOf(offer.Picture));
+                if (offer != null) Look.Face(g, offer.Name, false, OfferFace, offerLetter, FaceOf(offer.Picture));
             };
             lblOffer = Look.Line(50, 40, 207, 20, 9.75f, Look.Fg);
             cardOffer.Controls.Add(lblOffer);
@@ -945,6 +1012,7 @@ namespace PartySoundboard
                 if (sounds.StopRecording()) Status("The recording was thrown away, because you left the page.", true);
             }
             StopMatchKey();
+            closeup.Away();
             var open = cropper;
             cropper = null;
             page = i;
@@ -1039,11 +1107,12 @@ namespace PartySoundboard
         public void CutPicture(string file)
         {
             string why;
-            var photo = Picture.Open(file, out why);
+            byte[] gif;
+            var photo = Picture.Open(file, out why, out gif);
             if (photo == null) { Status(why, true); return; }
             ShowPage(2);
-            cropper = new Cropper(photo, Net.Clean(cfg.Name), Look.At(pages[2]));
-            cropper.Used += b => { ShowPage(2); SetPicture(b); };
+            cropper = new Cropper(photo, gif, Net.Clean(cfg.Name), Look.At(pages[2]));
+            cropper.Used += (small, large) => { ShowPage(2); SetPicture(small, large); };
             cropper.Cancelled += () => ShowPage(2);
             Controls.Add(cropper);
             Look.Rescale(this, Look.Scale); // it is written in units, like everything
@@ -1053,11 +1122,12 @@ namespace PartySoundboard
             ShowStatus();
         }
 
-        /// Your own picture from now on; null for none.
-        public void SetPicture(byte[] b)
+        /// Your own picture from now on, small and large; null for none.
+        public void SetPicture(byte[] b, byte[] large = null)
         {
-            bool saved = album.SetMine(b);
-            net.SetPicture(album.MyHash);
+            closeup.Away();
+            bool saved = album.SetMine(b, large);
+            net.SetPicture(album.MyHash, album.MyLarge);
             rail.Face = album.Mine;
             btnFace.Set(Net.Clean(cfg.Name), album.Mine);
             RefreshFriends();
@@ -1069,12 +1139,52 @@ namespace PartySoundboard
         Portrait FaceOf(string hash)
         {
             if (string.IsNullOrEmpty(hash)) return null;
-            return hash == album.MyHash ? album.Mine : cfg.Pictures == "on" ? album.Find(hash) : null;
+            if (IsMine(hash)) return album.Mine;
+            if (cfg.Pictures != "on") return null;
+            string small;
+            return album.Find(hash) ?? (smaller.TryGetValue(hash, out small) ? album.Find(small) : null);
         }
+
+        bool IsMine(string hash) { return hash == album.MyHash || (album.MyLarge != null && hash == album.MyLarge.Hash); }
+
+        // ---- pictures that move, and the one under the mouse
+
+        static readonly Rectangle OfferFace = new Rectangle(12, 42, 30, 30);
+
+        void MovePictures()
+        {
+            long then = drawnAt, now = drawnAt = Portrait.Clock();
+            if (WindowState == FormWindowState.Minimized) return;
+            rail.Step(then, now);
+            closeup.Step(then, now);
+            if (page == 2) btnFace.Step(then, now);
+            if (page != 0 || net.Room == null) return;
+            lstFriends.Step(then, now);
+            if (feed.Visible) feed.Step(then, now);
+            var p = offer == null ? null : FaceOf(offer.Picture);
+            if (p != null && p.Moved(then, now)) cardOffer.Invalidate(Look.Px(Rectangle.Inflate(OfferFace, 1, 1)));
+        }
+
+        /// The mouse is on a small picture, or no longer on one.
+        void Closer(Control c, Rectangle at, string who, Func<Portrait> face)
+        {
+            if (face != null) for (var k = c; k != null && k != this; k = k.Parent) at.Offset(Look.At(k).Location);
+            closeup.Show(c, at, who, face, new Size(Wide, High));
+        }
+
+        public Closeup Closeup { get { return closeup; } }
 
         /// A friend's picture for the list; asks them for it if it isn't here yet.
         string Seen(FriendInfo f)
         {
+            if (f.Large != null && !noPicture.Contains(f.Large.Hash))
+            {
+                if (smaller.Count > 200) smaller.Clear();
+                smaller[f.Large.Hash] = f.Picture;
+                // until the large one is here, the small one shows if that is here already
+                if (cfg.Pictures == "on" && !IsMine(f.Large.Hash) && album.Find(f.Large.Hash) == null) net.Want(f.Large, f.Id);
+                return FaceOf(f.Large.Hash) != null ? f.Large.Hash : "";
+            }
             if (FaceOf(f.Picture) != null) return f.Picture;
             if (f.Picture != "" && cfg.Pictures == "on" && !noPicture.Contains(f.Picture)) net.Want(Picture.Ref(f.Picture), f.Id);
             return "";
@@ -1284,13 +1394,48 @@ namespace PartySoundboard
             else Status("Only whoever made the room can start a new match.", true);
         }
 
+        /// What was played lately, or how the matches before this one ended.
+        void ShowPast(bool on)
+        {
+            closeup.Away();
+            past.Visible = on;
+            feed.Visible = !on;
+            recent.Title = recent.AccessibleName = on ? "Past matches" : "Recent plays";
+            btnPast.Text = on ? "Recent plays" : "Past matches";
+        }
+
+        /// The totals as well. The first click says what it does, the second one does it: there is no way back.
+        void AskNewTotal()
+        {
+            StopMatchKey();
+            double asked = Math.Abs((DateTime.UtcNow - totalAsked).TotalSeconds);
+            if (asked < .5) { totalAsked = DateTime.UtcNow; return; } // a double click is only one
+            if (asked >= 6)
+            {
+                totalAsked = DateTime.UtcNow;
+                Status("Set everyone's match and total to 0? Click once more.", false);
+                return;
+            }
+            totalAsked = DateTime.MinValue;
+            if (net.ResetMatch(true)) matchAt = Environment.TickCount;
+            else Status("Only whoever made the room can reset the total.", true);
+        }
+
+        /// What it says when the counters begin again. `wait`: some friends don't know yet.
+        static string Started(string who, bool me, bool all, bool wait)
+        {
+            if (wait) return (all ? "Reset." : "New match.") + " Some friends hear of it when the relay is back.";
+            if (all) return me ? "All counters start at 0." : who == null ? "All counters started again at 0." : who + " set all counters to 0.";
+            return me ? "New match: everyone starts at 0." : who == null ? "A new match started." : who + " started a new match.";
+        }
+
         void ShowMatchKey()
         {
             string t = matchWaits ? "Press keys…" : matchKey.IsNone ? "Set a hotkey" : matchKey.Name;
             if (btnMatchKey.Text != t) btnMatchKey.Text = t;
             // as wide as the key is drawn, so it stays next to the button
             int wide = Math.Min(180, Math.Max(41, Look.Need(t, btnMatchKey.Font) - 2 * Look.Inset(btnMatchKey.Font) + 15));
-            var at = new Rectangle(565 - 12 - 100 - 8 - wide, 5, wide, 26);
+            var at = new Rectangle(MatchX - 8 - wide, 5, wide, 26);
             if (Look.At(btnMatchKey) != at) Look.Put(btnMatchKey, at);
             btnMatchKey.ForeColor = matchWaits ? Look.AccLight : matchKey.IsNone ? Look.Dim : Look.Head;
             btnMatchKey.Lit = matchWaits;
@@ -1343,6 +1488,8 @@ namespace PartySoundboard
             return true;
         }
 
+        static string Delay(FriendInfo f) { return f.Rtt >= 0 ? ", " + f.Rtt + " ms" : ""; }
+
         void RefreshFriends()
         {
             if (lstFriends == null) return;
@@ -1354,7 +1501,7 @@ namespace PartySoundboard
                 var back = net.RelayBack;
                 rows.Add(new[] { "●" + Net.Clean(net.Name), "you", net.Presses.ToString(), album.MyHash, net.Match.ToString() });
                 foreach (var f in list)
-                    rows.Add(new[] { (f.Direct ? "●" : "○") + f.Name, f.Direct ? "direct" + (f.Rtt >= 0 ? ", " + f.Rtt + " ms" : "") : back != null ? "relay back " + back.Value.ToString("HH:mm") : "through the relay", f.Presses.ToString(), Seen(f), f.Match.ToString() });
+                    rows.Add(new[] { (f.Direct ? "●" : "○") + f.Name, f.Direct ? "direct" + Delay(f) : back != null ? "relay back " + back.Value.ToString("HH:mm") : "through the relay" + Delay(f), f.Presses.ToString(), Seen(f), f.Match.ToString() });
                 if (list.Count == 0) rows.Add(new[] { back != null ? "Friends show up when the relay is back, at " + back.Value.ToString("HH:mm") + "." : "Waiting for friends to join… Send them the code above." });
             }
             lstFriends.ShowRows(rows.ToArray());
@@ -1372,7 +1519,7 @@ namespace PartySoundboard
             {
                 bool may = net.CanReset;
                 if (!may) StopMatchKey();
-                btnMatch.Visible = btnMatchKey.Visible = may;
+                btnMatch.Visible = btnMatchKey.Visible = btnTotal.Visible = may;
             }
             ShowVolume();
         }
@@ -1587,12 +1734,14 @@ namespace PartySoundboard
 
         void OnArrived(SoundRef s, byte[] data)
         {
-            if (s.Ext == Picture.Ext)
+            if (Picture.Is(s))
             {
                 if (data == null) noPicture.Add(s.Hash);
-                else if (cfg.Pictures == "on") album.Add(s.Hash, data);
+                else if (cfg.Pictures == "on") album.Add(s.Hash, data, s.Ext == Picture.LargeExt);
                 RefreshFriends();
-                feed.Invalidate(); // what was played earlier shows it too
+                lstFriends.Invalidate(); // it may take the place of the small one
+                feed.Invalidate();       // what was played earlier shows it too
+                cardOffer.Invalidate(Look.Px(Rectangle.Inflate(OfferFace, 1, 1)));
                 return;
             }
             SoundFile f = null;
@@ -1617,6 +1766,8 @@ namespace PartySoundboard
         {
             if (sounds.IsCapturing && sounds.TakeKey(ref m, keyData)) return true;
             if (matchWaits) return TakeMatchKey(ref m, keyData);
+            // Enter held down is one click, however slowly Windows repeats it: the second one can't be undone
+            if (keyData == Keys.Enter && (m.LParam.ToInt64() & 0x40000000) != 0 && btnTotal != null && m.HWnd == btnTotal.Handle) return true;
             return base.ProcessCmdKey(ref m, keyData);
         }
 
@@ -1740,6 +1891,7 @@ namespace PartySoundboard
             tray.Visible = false;
             tray.Dispose();
             uiTimer.Stop();
+            frames.Stop();
             net.Dispose();
             Sound.Close();
             Look.Changed -= Recolour;
