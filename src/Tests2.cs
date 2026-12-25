@@ -402,6 +402,104 @@ namespace PartySoundboard
         /// Red all over, then blue from the left, then all blue.
         static byte[] RedToBlue() { return Gif(40, 20, new[] { 5, 0, 0, 40, 20, 1 }, new[] { 0, 0, 0, 20, 20, 2 }, new[] { 300, 0, 0, 40, 20, 2 }); }
 
+        /// 320 by 180, 6 seconds, 25 frames each: red on the left, on the right green and from the third second on blue, a white line at the bottom.
+        static string Video(string name) { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "test-videos", name); }
+
+        static string Paint(Bitmap pic, int x, int y)
+        {
+            Color c = pic.GetPixel(x, y); Func<int, bool> on = v => v > 150, off = v => v < 70;
+            return on(c.R) && on(c.G) && on(c.B) ? "white" : on(c.R) && off(c.G) && off(c.B) ? "red" : off(c.R) && on(c.G) && off(c.B) ? "green" : off(c.R) && off(c.G) && on(c.B) ? "blue" : c.ToString();
+        }
+
+        /// Windows' decoders are used in threads of this kind.
+        static void InMta(Action what)
+        {
+            Exception bad = null; var t = new Thread(() => { try { what(); } catch (Exception ex) { bad = ex; } }); t.SetApartmentState(ApartmentState.MTA); t.Start(); t.Join();
+            if (bad != null) Ok("a thread with a video: " + bad, false);
+        }
+
+        /// Videos and GIFs of one's own: opened, played, and the chosen part made into a picture that moves.
+        static void FilmChecks()
+        {
+            string dir = Temp("films"), why = null; Bitmap first = null; FilmFile film = null; Portrait.Calm = false; Func<string, string> put = name => { string to = Path.Combine(dir, name); File.Copy(Video(name), to, true); return to; };
+            // which files are tried as videos
+            File.WriteAllText(Path.Combine(dir, "text.mp4"), "hello, this is no video"); foreach (var k in new[] { System.Drawing.Imaging.ImageFormat.Png, System.Drawing.Imaging.ImageFormat.Jpeg, System.Drawing.Imaging.ImageFormat.Bmp, System.Drawing.Imaging.ImageFormat.Tiff, System.Drawing.Imaging.ImageFormat.Gif }) Ok("no video: " + k, !FilmFile.MayBeVideo(Photo(Path.Combine(dir, "photo"), k, 0)));
+            foreach (string n in new[] { "a.mp4", "nolength.webm", "nolength.mkv" }) Ok("maybe a video: " + n, FilmFile.MayBeVideo(Video(n))); Ok("no video: a file that isn't there", !FilmFile.MayBeVideo(Path.Combine(dir, "gone.mp4")));
+            Action<string> open = path => { if (first != null) first.Dispose(); InMta(() => film = FilmFile.OfVideo(path, out first, out why)); };
+            if (!Converter.HasWindowsDecoders) { Console.WriteLine("  (no Media Foundation on this Windows: no checks of videos)"); open(Video("a.mp4")); Ok("video: can't be opened here: " + why, film == null && why == "This Windows can't open videos. A GIF or a photo works."); return; }
+            open(Path.Combine(dir, "text.mp4")); Ok("video: rubbish: " + why, film == null && why == "That isn't a picture or a video that Windows can read."); File.WriteAllBytes(Path.Combine(dir, "sound.wav"), Tone(440, 500)); open(Path.Combine(dir, "sound.wav")); Ok("video: only a sound: " + why, film == null && why == "That isn't a picture or a video that Windows can read.");
+            open(Video("a.mp4")); Ok("video: opened: " + why, film != null && film.Shown == new Size(320, 180) && Math.Abs(film.Seconds - 6) < .05 && first.Size == film.Shown); if (film == null) return;
+
+            // the right way up, in both ways Windows has to turn a frame into pixels
+            foreach (bool better in new[] { false, true })
+            {
+                string how = better ? " (better)" : "";
+                InMta(() =>
+                {
+                    using (var v = Converter.OpenVideo(Video("a.mp4"), better))
+                    {
+                        Func<int, int, string> at = (x, y) => { using (var b = v.Show()) return Paint(b, x, y); }; string look = at(20, 80) + " " + at(300, 80) + " " + at(20, 10) + " " + at(160, 176) + " " + at(160, 179); Ok("video: looks right" + how + ": " + look, look == "red green red white white");
+                        v.Go(4); Ok("video: later" + how + ": " + v.At, Math.Abs(v.At - 4) < .001 && Math.Abs(v.Until - 4.04) < .001 && at(300, 80) == "blue"); v.Go(1); Ok("video: and back" + how + ": " + v.At, Math.Abs(v.At - 1) < .001 && at(300, 80) == "green");
+                        v.Go(2.9); int n = 0; while (at(300, 80) == "green" && n++ < 10) v.Next(); Ok("video: changes at " + v.At + how, Math.Abs(v.At - 3) < .001); v.Go(5.9); n = 0; while (v.Next()) n++; Ok("video: ends" + how + ": " + n + ", " + v.Until, n == 2 && Math.Abs(v.Until - 6) < .05 && !v.Next());
+                        v.Go(99); Ok("video: past its end" + how + ": " + v.At, v.At > 5.9 && at(300, 80) == "blue"); v.Go(0); Ok("video: from the beginning" + how, v.At < .001 && at(300, 80) == "green");
+                    }
+                    using (var v = Converter.OpenVideo(Video("turned.mp4"), better)) using (var b = v.Show()) Ok("video: held upright" + how + ": " + v.Shown + " " + Paint(b, 90, 20) + " " + Paint(b, b.Width / 2, b.Height - 20), v.Shown == new Size(180, 320) && Paint(b, 90, 20) == "green" && Paint(b, 90, 300) == "red" && Paint(b, 176, 160) == "white");
+                    using (var v = Converter.OpenVideo(Video("upside.mp4"), better)) using (var b = v.Show()) Ok("video: held upside down" + how + ": " + v.Shown + " " + Paint(b, 20, 100) + " " + Paint(b, 300, 100), v.Shown == new Size(320, 180) && Paint(b, 20, 100) == "green" && Paint(b, 300, 100) == "red" && Paint(b, 160, 3) == "white");
+                    using (var v = Converter.OpenVideo(Video("wide.mp4"), better)) using (var b = v.Show()) Ok("video: with wide pixels" + how + ": " + v.Shown, v.Shown == new Size(640, 180) && Paint(b, 40, 80) == "red" && Paint(b, 600, 80) == "green");
+                });
+            }
+            // other kinds: what this Windows can't play has to say so
+            foreach (string n in new[] { "nolength.mkv", "nolength.webm", "hevc.mp4" })
+            {
+                open(Video(n)); Console.WriteLine("  " + n + ": " + (film == null ? why : film.Seconds + " s")); Ok("video: " + n + ": " + why, film != null ? Math.Abs(film.Seconds - 6) < .05 && Paint(first, 20, 80) == "red" && Paint(first, 300, 80) == "green" : n != "nolength.mkv" && why.StartsWith("Windows can't play this kind of video (") && why.EndsWith("). An mp4 with H.264 works."));
+                if (why != null) Fits(why);
+            }
+
+            // cut: two seconds around the change
+            open(Video("a.mp4")); byte[] big = null, small = null; var middle = new RectangleF(70, 0, 180, 180); var told = new List<int>(); InMta(() => big = film.Make(middle, 2, 4, told.Add, () => false, out small)); var p = LargePicture.Read(big);
+            Func<int, string> looks = i => { using (var b = p.ToBitmap(i)) return Paint(b, 40, 80) + " " + Paint(b, 150, 80); }; Ok("video: cut: " + (p == null ? 0 : p.Frames) + " frames, " + big.Length + " bytes", p != null && p.Frames == 50 && p.At(1999) == 49 && p.At(2000) == 0 && big.Length < 20000);
+            Ok("video: cut, before and after: " + looks(24) + ", " + looks(25), looks(0) == "red green" && looks(24) == "red green" && looks(25) == "red blue" && looks(49) == "red blue"); using (var b = Picture.ToBitmap(small)) Ok("video: the small one is its beginning", Paint(b, 20, 40) == "red" && Paint(b, 75, 40) == "green"); Ok("video: says how far it is: " + told.Count, told.Count == 50 && told[0] == 0 && told[49] == 98);
+            InMta(() => big = film.Make(new RectangleF(270, 50, 45, 45), 0, 6, x => { }, () => false, out small)); p = LargePicture.Read(big); Ok("video: closer, all of it: " + p.Frames, p.Frames == 150 && looks(0) == "green green" && looks(149) == "blue blue"); InMta(() => big = film.Make(middle, 0, 6, x => { }, () => told.Count == 50, out small)); Ok("video: stops when told to", big == null);
+            open(Video("turned.mp4")); InMta(() => big = film.Make(new RectangleF(0, 70, 180, 180), 1, 2, x => { }, () => false, out small)); p = LargePicture.Read(big); using (var b = p.ToBitmap(3)) Ok("video: cut upright: " + Paint(b, 80, 40), Paint(b, 80, 40) == "green" && Paint(b, 80, 150) == "red");
+            // a real one: full HD, 60 frames a second
+            open(Video("big.mp4")); Ok("video: full HD is shown at half its size: " + film.Shown, film.Shown == new Size(960, 540)); var took = System.Diagnostics.Stopwatch.StartNew(); InMta(() => big = film.Make(new RectangleF(210, 0, 540, 540), 0, 3, x => { }, () => false, out small)); p = LargePicture.Read(big);
+            Console.WriteLine("  three seconds of full HD take " + took.ElapsedMilliseconds + " ms: " + p.Frames + " frames, " + big.Length + " bytes"); Ok("video: full HD: " + p.Frames, p.Frames == 75);
+
+            // noise that nobody sees is left out, what changes isn't
+            var rnd = new Random(3); Func<int, byte[]> grey = v => Enumerable.Range(0, LargePicture.Side * LargePicture.Side).SelectMany(i => { byte q = (byte)(v + rnd.Next(-4, 5)); return new[] { q, q, q }; }).ToArray(); var film2 = Enumerable.Range(0, 20).Select(i => grey(i < 10 ? 100 : 160)).ToList(); var five = Enumerable.Repeat(5, 20).ToList();
+            byte[] exact = LargePicture.Pack(film2, five), calm = LargePicture.Pack(film2, five, 10); p = LargePicture.Read(calm); Ok("noise: " + exact.Length + " to " + calm.Length, calm.Length * 5 < exact.Length); using (var b = p.ToBitmap(9)) using (var c = p.ToBitmap(10)) Ok("noise: but not what changes: " + b.GetPixel(50, 50) + " " + c.GetPixel(50, 50), Math.Abs(b.GetPixel(50, 50).G - 100) < 15 && Math.Abs(c.GetPixel(50, 50).G - 160) < 15);
+
+            // part of a GIF: it shows for 0.05, 0.1 and 2.55 seconds
+            var gif = FilmFile.OfGif(RedToBlue(), new Size(40, 20)); Ok("gif: how long: " + gif.Seconds, gif.Seconds == 2.7); var square = new RectangleF(10, 0, 20, 20); big = gif.Make(square, .1, 1, x => { }, () => false, out small); p = LargePicture.Read(big);
+            Ok("gif: a part of it", p.Frames == 2 && p.At(49) == 0 && p.At(50) == 1 && p.At(899) == 1 && p.At(900) == 0 && looks(0) == "blue red" && looks(1) == "blue blue"); using (var b = Picture.ToBitmap(small)) Ok("gif: the small one is the beginning of that part", Paint(b, 20, 48) == "blue" && Paint(b, 75, 48) == "red");
+            Ok("gif: all of it is as before", gif.Make(square, 0, 2.7, x => { }, () => false, out small).SequenceEqual(LargePicture.FromGif(RedToBlue(), square, 40))); p = LargePicture.Read(gif.Make(square, 1, 2, x => { }, () => false, out small)); Ok("gif: one frame of it stands still", p.Frames == 1 && looks(0) == "blue blue");
+
+            // played over and over
+            string copy = put("a.mp4"); open(copy); var seen = new List<double>(); var hues = new List<string>(); object gate = new object(); Func<FilmFile, double, double, RectangleF, Player> play = (what, a, b, part) =>
+            {
+                var q = new Player(what, a, b, part); q.Ready += () => { var x = q.Take(); if (x == null) return; lock (gate) { seen.Add(x.At); hues.Add(Paint(x.Picture, x.Picture.Width - 5, x.Picture.Height / 2) + (x.Small.Length == Picture.Size && x.Part == part ? "" : "?")); } x.Picture.Dispose(); }; q.Start(); return q;
+            };
+            Func<int> times = () => { lock (gate) return Enumerable.Range(1, Math.Max(0, seen.Count - 1)).Count(i => seen[i] < seen[i - 1]); }; Func<string> list = () => { lock (gate) return string.Join(" ", seen.Take(40).Select(x => x.ToString("0.00"))); }; Action clear = () => { lock (gate) { seen.Clear(); hues.Clear(); } };
+            var player = play(film, 2.6, 3.4, middle); Ok("plays: again and again", Wait(() => times() >= 2, 10000)); lock (gate) Ok("plays: only that part, in order: " + list(), seen.All(x => x > 2.55 && x < 3.4) && hues.Contains("green") && hues.Contains("blue") && !hues.Any(x => x.EndsWith("?")) && seen.Count >= 20);
+            var went = System.Diagnostics.Stopwatch.StartNew(); int before = times(); Wait(() => times() >= before + 3, 10000); Ok("plays: as fast as it should: " + went.ElapsedMilliseconds, went.ElapsedMilliseconds > 1500 && went.ElapsedMilliseconds < 5000);
+            player.Play(0, 1); Thread.Sleep(300); clear(); Ok("plays: another part", Wait(() => times() >= 1, 5000)); lock (gate) Ok("plays: nothing of the old one: " + list(), seen.All(x => x < 1) && hues.All(x => x == "green"));
+            player.Paused = true; Thread.Sleep(300); clear(); Thread.Sleep(400); Ok("plays: not while it is paused", seen.Count == 0); player.Play(4, 5); Ok("plays: shows where it would begin", Wait(() => { lock (gate) return seen.Count == 1; }, 3000)); Thread.Sleep(300); lock (gate) Ok("plays: and waits there: " + list(), seen.Count == 1 && Math.Abs(seen[0] - 4) < .001);
+            player.Paused = false; Ok("plays: goes on", Wait(() => { lock (gate) return seen.Count > 5; }, 3000)); player.Dispose(); Thread.Sleep(300); clear(); Thread.Sleep(300); Ok("plays: until it is closed", seen.Count == 0); Ok("plays: the file is free again", Wait(() => { try { File.Delete(copy); return true; } catch (IOException) { return false; } }, 5000));
+            clear(); player = play(gif, 0, 2.7, square); Ok("plays: a GIF", Wait(() => times() >= 1, 8000)); lock (gate) Ok("plays: all of its frames: " + list(), seen.Take(4).SequenceEqual(new[] { 0, .05, .15, 0 })); player.Dispose();
+            Portrait.Calm = true; Thread.Sleep(200); clear(); player = play(gif, 0, 2.7, square); Thread.Sleep(700); Ok("plays: not if Windows asks for less motion", seen.Count == 1); player.Play(.15, 2); Ok("plays: then only its beginning", Wait(() => { lock (gate) return seen.Count == 2 && seen[1] == .15; }, 3000)); player.Dispose(); Portrait.Calm = false;
+            player = play(new FilmFile { Video = Path.Combine(dir, "gone.mp4"), Seconds = 1 }, 0, 1, square); Ok("plays: nothing if the file is gone", Wait(() => player.Failed, 5000)); player.Dispose();
+
+            // choosing which part
+            using (var s = new PartSlider(60, 10) { Size = new Size(328, 32) })
+            {
+                Func<string> now = () => s.From.ToString("0.##") + "-" + s.To.ToString("0.##"); int changed = 0; s.Changed += () => changed++; Ok("part: " + s.Says, now() == "0-10" && s.Says == "0:00.0 to 0:10.0, 10 s"); s.MoveTo(30.04); Ok("part: moved " + now(), now() == "30-40" && changed == 1); s.End(100); Ok("part: at most 20 seconds " + now(), now() == "40-60");
+                s.Begin(10); Ok("part: the end comes along " + now(), now() == "10-30"); s.MoveTo(-5); Ok("part: not before the beginning " + now(), now() == "0-20"); changed = 0; s.MoveTo(-9); Ok("part: nothing changed", changed == 0); s.MoveTo(99); Ok("part: nor past the end " + now(), now() == "40-60"); s.Begin(99); Ok("part: at least half a second " + now(), now() == "59.5-60" && s.Says == "0:59.5 to 1:00.0, 0.5 s");
+                s.End(0); s.MoveTo(0); s.End(5); Ok("part: shorter again " + now(), now() == "0-5");
+            }
+            using (var s = new PartSlider(2.75, 20)) { Ok("part: all of a short one", s.From == 0 && s.To == 2.75 && s.Says == "0:00.0 to 0:02.8, 2.8 s"); s.Begin(1); s.MoveTo(9); Ok("part: up to its very end " + s.From + "-" + s.To, Math.Abs(s.To - 2.75) < 1e-9 && Math.Abs(s.From - 1) < 1e-9); } Ok("clock", FilmFile.Clock(63.5) == "1:03.5" && FilmFile.Clock(59.96) == "1:00.0");
+            if (first != null) first.Dispose();
+        }
+
         static byte[] Packed(byte[] head, byte[] rest)
         {
             var m = new MemoryStream(); m.Write(head, 0, head.Length); using (var z = new System.IO.Compression.DeflateStream(m, System.IO.Compression.CompressionMode.Compress, true)) z.Write(rest, 0, rest.Length); return m.ToArray();
@@ -633,7 +731,7 @@ namespace PartySoundboard
 
                 // one's own
                 f.ShowPage(2); PumpFor(50); foreach (var t in TooLong(f)) Ok("text fits (Settings with pictures): " + t, false); string before = Places(f), photo = Photo(Path.Combine(data, "me.png"), System.Drawing.Imaging.ImageFormat.Png, 0);
-                f.CutPicture(ini); Ok("faces: not a picture: " + f.StatusText, f.StatusText == "That isn't a picture that can be read." && !All(f).OfType<Cropper>().Any());
+                f.CutPicture(ini); string noVideo = Converter.HasWindowsDecoders ? "That isn't a picture or a video that Windows can read." : "This Windows can't open videos. A GIF or a photo works."; PumpUntil(() => f.StatusText == noVideo, 8000); Ok("faces: not a picture: " + f.StatusText, f.StatusText == noVideo && !All(f).OfType<Cropper>().Any()); Fits(noVideo);
                 f.CutPicture(photo); PumpFor(50); var cut = All(f).OfType<Cropper>().Single(); foreach (var t in TooLong(f)) Ok("text fits (cutting): " + t, false); Ok("faces: only the photo is seen", cut.Visible && All(f).OfType<FaceButton>().All(c => !c.Visible));
                 PostMessageW(cut.View.Handle, 0x100, (IntPtr)0x1B, (IntPtr)1); PumpFor(100); Ok("faces: Esc closes it", !All(f).OfType<Cropper>().Any() && cut.IsDisposed && row(0) == "" && Places(f) == before);
                 f.CutPicture(photo); f.ShowPage(0); PumpFor(50); Ok("faces: another page closes it too", !All(f).OfType<Cropper>().Any() && f.Page == 0);
@@ -670,6 +768,26 @@ namespace PartySoundboard
                 f.CutPicture(anim); cut = All(f).OfType<Cropper>().Single(); cut.Use(); Ok("gif: mine: " + f.StatusText, PumpUntil(() => row(0) != mine1, 15000) && f.Page == 2 && LargePicture.Read(File.ReadAllBytes(own)).Frames == 3 && f.StatusText == "That's your picture now.");
                 Ok("gif: Ben hears of it", PumpUntil(() => ben.Net.Friends().Any(x => x.Large != null && x.Large.Hash == SoundFormat.Hash(File.ReadAllBytes(own))), 8000)); var theirs = ben.Net.Friends()[0]; ben.Net.Want(theirs.Large, theirs.Id); Ok("gif: and can have it", PumpUntil(() => ben.Has(theirs.Large) != null, 10000) && LargePicture.Read(ben.Has(theirs.Large)).Frames == 3);
 
+                // it plays while it is cut, unless another window is in front
+                f.CutPicture(anim); cut = All(f).OfType<Cropper>().Single(); Func<string> edge = () => Paint(cut.View.Photo, 2, 10); Ok("gif: plays while it is cut", PumpUntil(() => edge() == "blue", 5000) && PumpUntil(() => edge() == "red", 8000) && cut.View.Photo.Size == new Size(40, 20)); Ok("gif: all of it is chosen", cut.When != null && cut.When.From == 0 && cut.When.To == 2.7);
+                SendMessageW(f.Handle, 6, IntPtr.Zero, IntPtr.Zero); Ok("gif: not behind other windows", cut.Paused); SendMessageW(f.Handle, 6, (IntPtr)1, IntPtr.Zero); Ok("gif: and again in front", !cut.Paused); cut.When.Begin(1); string whole = row(0); cut.Use(); Ok("gif: only the chosen part", PumpUntil(() => row(0) != whole, 15000) && LargePicture.Read(File.ReadAllBytes(own)).Frames == 1);
+                f.CutPicture(anim); f.ShowPage(0); PumpFor(300); Ok("gif: closed while it plays", !All(f).OfType<Cropper>().Any()); f.ShowPage(2);
+                string film = Video("a.mp4");
+                if (Converter.HasWindowsDecoders)
+                {
+                    f.CutPicture(film); Ok("video: " + f.StatusText, f.StatusText == "Opening the video…"); f.ShowPage(0); Ok("video: not wanted any more: " + f.StatusText, f.StatusText != "Opening the video…"); PumpFor(1500); Ok("video: doesn't open then", !All(f).OfType<Cropper>().Any() && f.Page == 0);
+                    Func<bool> opened = () => { cut = All(f).OfType<Cropper>().SingleOrDefault(); return cut != null; }; f.CutPicture(film); Ok("video: opens", PumpUntil(opened, 10000) && f.Page == 2 && f.StatusText == ""); foreach (var t in TooLong(f).Concat(Covered(f))) Ok("text fits (cutting a video): " + t, false);
+                    Func<string> rightHalf = () => Paint(cut.View.Photo, 300, 80); Ok("video: plays while it is cut", PumpUntil(() => cut.View.Playing && cut.When.At > .3, 5000) && rightHalf() == "green" && cut.When.From == 0 && cut.When.To == 6);
+                    // the line under it, with the mouse: its beginning, its end, and all of it
+                    var w = cut.When; Action<int, int> pull = (a, b) => { Mouse(w, 0x201, true, px(a), px(16)); Mouse(w, 0x200, true, px(b), px(16)); Mouse(w, 0x202, false, px(b), px(16)); }; Func<string> part = () => w.From.ToString("0.0") + "-" + w.To.ToString("0.0");
+                    pull(10, 160); Ok("video: from the middle: " + part(), part() == "3.0-6.0"); Ok("video: plays from there", PumpUntil(() => rightHalf() == "blue", 5000)); pull(318, 218); Ok("video: shorter: " + part(), part() == "3.0-4.0"); pull(189, 239); Ok("video: moved: " + part(), part() == "4.0-5.0"); pull(64, 64); Ok("video: a click brings it there: " + part(), part() == "0.5-1.5");
+                    PostMessageW(w.Handle, 0x100, (IntPtr)0x27, (IntPtr)1); PumpFor(50); Ok("video: the arrow keys: " + part(), part() == "1.0-2.0"); w.End(4); w.Begin(2); foreach (var t in TooLong(f)) Ok("text fits (part of a video): " + t, false);
+                    whole = row(0); cut.View.MoveBy(0, 0); var said = new HashSet<string>(); cut.Use(); foreach (var t in TooLong(f)) Ok("text fits (while a video is cut): " + t, false); Ok("video: mine: " + f.StatusText, PumpUntil(() => { var b = All(f).OfType<RoundButton>().FirstOrDefault(x => x.Text.StartsWith("Cutting")); if (b != null) said.Add(b.Text); return row(0) != whole; }, 30000) && f.StatusText == "That's your picture now." && f.Page == 2);
+                    var film3 = LargePicture.Read(File.ReadAllBytes(own)); using (var b = film3.ToBitmap(0)) using (var c = film3.ToBitmap(film3.Frames - 1)) Ok("video: two seconds of it: " + film3.Frames, film3.Frames == 50 && Paint(b, 150, 80) == "green" && Paint(c, 150, 80) == "blue"); using (var b = Picture.ToBitmap(File.ReadAllBytes(Path.Combine(data, "picture.bin")))) Ok("video: the small one", Paint(b, 75, 40) == "green");
+                    f.CutPicture(film); PumpUntil(opened, 10000); cut.Use(); cut.Cancel(); whole = row(0); PumpFor(1500); Ok("video: cancelled while it is cut", row(0) == whole && !All(f).OfType<Cropper>().Any());
+                    f.CutPicture(film); f.CutPicture(photo); PumpFor(1500); Ok("video: the later one counts", All(f).OfType<Cropper>().Single().When == null); f.ShowPage(2);
+                }
+
                 // how it looks at every scale: the room, Settings and cutting
                 string big = Path.Combine(data, "big.jpg"); using (var pic = Someone(1500, 1000, Color.DarkSeaGreen, Color.MidnightBlue)) pic.Save(big, System.Drawing.Imaging.ImageFormat.Jpeg);
                 f.CutPicture(big); All(f).OfType<Cropper>().Single().Use(); ben.Net.Play(); PumpFor(500); f.Press(Combo.Tab); PumpFor(300);
@@ -677,9 +795,9 @@ namespace PartySoundboard
                 foreach (float k in Scales)
                 {
                     f.Rescale(k); string at = (int)Math.Round(k * 100) + "%";
-                    foreach (string what in new[] { "room", "settings", "cutting" })
+                    foreach (string what in Converter.HasWindowsDecoders ? new[] { "room", "settings", "cutting", "video" } : new[] { "room", "settings", "cutting" })
                     {
-                        if (what == "cutting") f.CutPicture(big); else f.ShowPage(what == "room" ? 0 : 2);
+                        if (what == "cutting") f.CutPicture(big); else if (what == "video") { f.CutPicture(Video("big.mp4")); PumpUntil(() => All(f).OfType<Cropper>().Any(c => c.When != null && c.When.At > .5), 10000); } else f.ShowPage(what == "room" ? 0 : 2);
                         PumpFor(30); foreach (var t in TooLong(f)) Ok("text fits (faces, " + what + ", " + at + "): " + t, false); foreach (var t in Covered(f)) Ok("faces, " + what + ", " + at + ", " + t, false);
                         if (pictures != null && k <= 2) SavePage(f, Path.Combine(pictures, "faces " + what + " " + (int)Math.Round(k * 100) + ".png"));
                         if (what != "room") continue;

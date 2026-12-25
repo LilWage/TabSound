@@ -85,18 +85,23 @@ in your room are offered it.
 
 ### Your picture
 
-In **Settings**, click the round picture next to your name and choose a photo or a **GIF**. Drag and zoom until the circle
-shows what you like, then click **Use it**. Friends in your room see it instead of your first letter. Click the picture again
+In **Settings**, click the round picture next to your name and choose a photo, a **GIF** or a **video**. Drag and zoom until the
+circle shows what you like, then click **Use it**. Friends in your room see it instead of your first letter. Click the picture again
 to change or remove it.
 
-A GIF moves, for friends too. The file can have up to 100 MB; friends get a small copy of it, up to 20 seconds and 255
-frames long. That goes directly from your PC to theirs, never through the relay, so friends who are connected through the
+GIFs and videos play while you choose. Under **Part**, drag the bright piece of the line, or its ends, to say which seconds
+are used: up to 20. With the arrow keys it moves by half a second (with Shift only its end, with Ctrl only its beginning).
+Videos of any size work if Windows can play them, such as mp4, mov, mkv, avi, wmv and webm. Their sound isn't used. If Windows can't
+play one, PartySoundboard says which kind it is: some iPhone videos (HEVC) need the *HEVC Video Extensions* from the Microsoft Store.
+
+A GIF or a video moves for friends too. A GIF can have up to 100 MB; friends get a small copy, up to 255 frames long: for a
+video that is 25 frames a second for ten seconds, and half as many for twenty. That goes directly from your PC to theirs, never through the relay, so friends who are connected through the
 relay see it standing still. It is sent slowly enough not to disturb a game: a large one can take half a minute for each friend. To
 leave your PC to the game, pictures move only while PartySoundboard is the window in front or the mouse is on one, and never if
 animations are turned off in Windows.
 
-Hold the mouse over a picture, also your own at the bottom left, to see it larger. Friends with v2.6 or older see a
-GIF standing still. A picture you chose before v2.7 looks a little blurry when it is large: choose it again to make it sharp.
+Hold the mouse over a picture, also your own at the bottom left, to see it larger. Friends with v2.6 or older see
+it standing still. A picture you chose before v2.7 looks a little blurry when it is large: choose it again to make it sharp.
 
 The first time a friend has a picture, PartySoundboard asks whether to **show friends' pictures**. If you accept, theirs and
 later ones load by themselves; the switch in Settings turns them all off. Friends with an older version see letters.
@@ -141,7 +146,7 @@ You can check that: in [`src/Keys.cs`](src/Keys.cs) `RawKeys` receives the keys 
 - Friends' pictures are fetched only after you said yes to them once; after that, new ones come without asking. They
   are never opened as image files: a picture is plain pixels, 192 by 192 (96 by 96 from older versions), or for one that moves
   up to 255 of those in 255 colours, packed like in a zip file to at most 10 MB. What doesn't have exactly that shape is thrown
-  away. Of your own photo or GIF, only the part in the circle is sent, without the place, date or anything else the file says.
+  away. Of your own photo, GIF or video, only the part in the circle is sent, without the sound, place, date or anything else the file says.
   Friends who get it can keep it.
 - Sounds from friends are fetched only after you accept them. They have to be exactly the file that was announced, no
   larger than 1.9 MB, and an mp3 or wav file on the inside too; anything else is thrown away. They are only ever
@@ -185,6 +190,7 @@ On GitHub, the version comes from the release's tag (like `v2.0`); otherwise fro
 | `Dashboard.cs` | the numbers, recent plays and pictures of the Room page |
 | `History.cs` | how past matches ended |
 | `Picture.cs` | the pictures of people: cutting your own, keeping friends' |
+| `Film.cs` | playing a GIF or a video while your picture is cut out of it |
 | `Keys.cs` | noticing the keys |
 | `Sounds.cs` | sound files, playing them, and recording |
 | `Convert.cs`, `Vorbis.cs` | turning other files into mp3 or wav |
