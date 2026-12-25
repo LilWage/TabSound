@@ -22,7 +22,7 @@ namespace PartySoundboard
             public long[] Asked;      // for each piece when we asked for it, Here once it came, 0 before
             public bool[] Again;      // asked for more than once: then nobody can say how long it took
             public int First, Left;   // the first one that isn't here; how many aren't
-            public long Heard;        // when the last one came
+            public long Began, Heard; // when it began, and when the last one came
             public double Speed = 100, Due; // pieces a second; and how many may be asked for now
             // since `Since`: how many we asked for, had to ask for again and got at once, and how long those took
             public long Since, Took;
@@ -32,7 +32,7 @@ namespace PartySoundboard
 
         const int Piece = 660;       // bytes: with everything around it one message stays below MaxMessage
         const int Here = -1, Pulls = 2, Together = 16; // files at a time; pieces in one request
-        const int SilentMs = 20000;  // no piece for so long: something is wrong
+        const int SilentMs = 20000, LongestMs = 600000; // no piece for so long, or not done by then: something is wrong
         public int PiecesASecond = 500; // the most we send, to all friends together: 330 KB
         public int PullsAnHour = 60; // friends could change theirs all the time
         public Func<bool> Lose;      // for the checks: true if this piece gets lost on the way
@@ -60,7 +60,7 @@ namespace PartySoundboard
             w.Owner = o.Id;
             w.Tries++;
             w.Next = t.AddMilliseconds(RetryMs);
-            pulls[w.Sound.Hash] = new Pull { Sound = w.Sound, Owner = o.Id, Data = new byte[w.Sound.Size], Asked = new long[n], Again = new bool[n], Left = n, Heard = now, Since = now };
+            pulls[w.Sound.Hash] = new Pull { Sound = w.Sound, Owner = o.Id, Data = new byte[w.Sound.Size], Asked = new long[n], Again = new bool[n], Left = n, Began = now, Heard = now, Since = now };
             if (pulling) return;
             pulling = true;
             var thread = new Thread(PullLoop) { IsBackground = true, Name = "pictures" };
@@ -84,7 +84,7 @@ namespace PartySoundboard
                         Peer o;
                         string hash = x.Sound.Hash;
                         // no longer wanted; or its owner is gone or silent, or has another picture: AskForFiles sees to that
-                        if (!wishes.ContainsKey(hash) || !peers.TryGetValue(x.Owner, out o) || !Has(o, x.Sound) || now - x.Heard > SilentMs) { pulls.Remove(hash); continue; }
+                        if (!wishes.ContainsKey(hash) || !peers.TryGetValue(x.Owner, out o) || !Has(o, x.Sound) || now - x.Heard > SilentMs || now - x.Began > LongestMs) { pulls.Remove(hash); continue; }
                         if (!Directly(o)) continue; // perhaps it is back in a moment
                         var list = Next(x, now, now - before, Math.Max(400, 4 * o.Rtt));
                         for (int i = 0; i < list.Count; i += Together)
@@ -151,6 +151,10 @@ namespace PartySoundboard
                     pieces = Math.Min(PiecesASecond / 5.0, pieces + (now - piecesAt) * PiecesASecond / 1000.0);
                     piecesAt = now;
                     if (pieces < 1) return; // they ask again
+                    // all of it, also if they have to begin anew, but not again and again
+                    if (o.GivenHash != hash || now - o.GivenSince > 3600000) { o.GivenHash = hash; o.GivenSince = now; o.Given = 0; }
+                    if (o.Given > 4 * (data.Length / Piece + 1)) return;
+                    o.Given++;
                     pieces--;
                 }
                 if (Lose != null && Lose()) continue;
@@ -180,11 +184,15 @@ namespace PartySoundboard
                 if (!x.Again[i]) { x.Best = Math.Min(x.Best, took); x.Took += took; x.Came++; }
                 if (--x.Left > 0) return;
                 pulls.Remove(p[2]);
+                Wish w;
+                if (wishes.TryGetValue(p[2], out w)) w.Loading = true; // not again while it is looked at
             }
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 try { Complete(x, r); }
                 catch (Exception ex) { Say("Error: " + ex.Message); }
+                Wish w;
+                lock (gate) if (room == r && wishes.TryGetValue(x.Sound.Hash, out w)) w.Loading = false; // it wasn't the right one
             });
         }
 
@@ -192,9 +200,10 @@ namespace PartySoundboard
         {
             // someone else in the room could have sent a piece: then it isn't what was announced, and is fetched again
             if (SoundFormat.Hash(x.Data) != x.Sound.Hash || !Picture.Good(x.Sound, x.Data)) return;
-            lock (gate) if (room != r || !wishes.Remove(x.Sound.Hash)) return; // left the room meanwhile
+            lock (gate) if (room != r || !wishes.ContainsKey(x.Sound.Hash)) return; // left the room meanwhile
             var h = Arrived;
             if (h != null) h(x.Sound, x.Data);
+            lock (gate) if (room == r) wishes.Remove(x.Sound.Hash); // only now, or the window could want it again before it has it
             Fire(Changed);
         }
     }

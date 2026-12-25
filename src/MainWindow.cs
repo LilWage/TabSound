@@ -1184,8 +1184,8 @@ namespace PartySoundboard
                 // until the large one is here, the small one shows if that is here already
                 bool here = IsMine(f.Large.Hash) || album.Find(f.Large.Hash) != null;
                 if (cfg.Pictures == "on" && !here) net.Want(f.Large, f.Id);
-                // one that moves can't come without a direct connection: then the small one has to do
-                if (here || f.Direct || !Picture.Moves(f.Large)) return FaceOf(f.Large.Hash) != null ? f.Large.Hash : "";
+                // one that moves takes a while, and can't come at all without a direct connection: the small one is there first
+                if (here || !Picture.Moves(f.Large)) return FaceOf(f.Large.Hash) != null ? f.Large.Hash : "";
             }
             if (FaceOf(f.Picture) != null) return f.Picture;
             if (f.Picture != "" && cfg.Pictures == "on" && !noPicture.Contains(f.Picture)) net.Want(Picture.Ref(f.Picture), f.Id);
