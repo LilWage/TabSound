@@ -89,10 +89,13 @@ In **Settings**, click the round picture next to your name and choose a photo or
 shows what you like, then click **Use it**. Friends in your room see it instead of your first letter. Click the picture again
 to change or remove it.
 
-A GIF moves, for friends too. The file can have up to 20 MB; friends get a small copy of it, up to 15 seconds and 150
-frames long. To leave your PC to the game, pictures move
-only while PartySoundboard is the window in front or the mouse is on one, and never if animations are turned off in
-Windows. Hold the mouse over a picture, also your own at the bottom left, to see it larger. Friends with v2.6 or older see a
+A GIF moves, for friends too. The file can have up to 100 MB; friends get a small copy of it, up to 20 seconds and 255
+frames long. That goes directly from your PC to theirs, never through the relay, so friends who are connected through the
+relay see it standing still. It is sent slowly enough not to disturb a game: a large one can take half a minute for each friend. To
+leave your PC to the game, pictures move only while PartySoundboard is the window in front or the mouse is on one, and never if
+animations are turned off in Windows.
+
+Hold the mouse over a picture, also your own at the bottom left, to see it larger. Friends with v2.6 or older see a
 GIF standing still. A picture you chose before v2.7 looks a little blurry when it is large: choose it again to make it sharp.
 
 The first time a friend has a picture, PartySoundboard asks whether to **show friends' pictures**. If you accept, theirs and
@@ -137,7 +140,7 @@ You can check that: in [`src/Keys.cs`](src/Keys.cs) `RawKeys` receives the keys 
   closed. The recording is kept in the `sounds` folder; friends are offered it once it is in a row.
 - Friends' pictures are fetched only after you said yes to them once; after that, new ones come without asking. They
   are never opened as image files: a picture is plain pixels, 192 by 192 (96 by 96 from older versions), or for one that moves
-  up to 150 of those in 255 colours, packed like in a zip file to at most 1.9 MB. What doesn't have exactly that shape is thrown
+  up to 255 of those in 255 colours, packed like in a zip file to at most 10 MB. What doesn't have exactly that shape is thrown
   away. Of your own photo or GIF, only the part in the circle is sent, without the place, date or anything else the file says.
   Friends who get it can keep it.
 - Sounds from friends are fetched only after you accept them. They have to be exactly the file that was announced, no
@@ -151,10 +154,10 @@ You can check that: in [`src/Keys.cs`](src/Keys.cs) `RawKeys` receives the keys 
   later. It sees your internet address, when something was sent and how large it was, but not what. It deletes files after
   three hours.
 - The relay takes 250 messages a day from each internet connection. While a friend is connected through it, each
-  press and each new match costs one, and so does every nine minutes to say you are still there. Joining (one more there, to
-  measure the delay), greeting someone who joins, changing
-  your sounds or picture and sending or fetching one cost about one each. When they are used up, PartySoundboard says when the relay
-  is back and goes on by itself; direct friends aren't affected.
+  press and each new match costs one, and so does every nine minutes to say you are still there. Joining (one more there,
+  to measure the delay), greeting someone who joins, changing your sounds or picture and sending or fetching one cost
+  about one each. (GIFs themselves cost none: they don't go through the relay.) When they are used up, PartySoundboard says
+  when the relay is back and goes on by itself; direct friends aren't affected.
 - Google's and Cloudflare's public STUN servers are asked for the internet address of your PC, unless you
   hide it.
 - Messages and files are encrypted (AES-256, with HMAC-SHA256) with keys made from the room code. Anyone who has the
@@ -187,6 +190,7 @@ On GitHub, the version comes from the release's tag (like `v2.0`); otherwise fro
 | `Convert.cs`, `Vorbis.cs` | turning other files into mp3 or wav |
 | `Net.cs` | rooms, encryption, connections |
 | `Sharing.cs` | sending sound files and pictures to friends |
+| `Pieces.cs` | sending GIFs directly from PC to PC |
 | `Updater.cs` | updates |
 | `Tests.cs`, `Tests2.cs` | the checks |
 | `program-test.ps1` | the checks that start the real program: closing it, a shutdown, an update |

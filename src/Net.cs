@@ -897,6 +897,8 @@ namespace PartySoundboard
                 Started(who, false, all);
                 Fire(Changed);
             }
+            else if (kind == "GET") OnGet(p, from, r);
+            else if (kind == "BIT") OnBit(p, from, r);
             else if (kind == "WANT") OnWant(p, r);
             else if (kind == "FILE") OnFile(p, file);
             else if (kind == "PLAY" || kind == "SND")
