@@ -459,9 +459,12 @@ namespace PartySoundboard
             // each press measures it again, without another message
             relay.LateMs = 600; m0 = relay.Messages; ann.Net.Play(); Wait(() => ben.Box.Count == 1, 5000); Thread.Sleep(200); ben.Net.Play(); Ok("relay delay: new with each press: " + delay(ann, "Ben"), Wait(() => delay(ann, "Ben") >= 1190, 6000) && delay(ann, "Ben") < 5000 && relay.Messages - m0 == 2); relay.LateMs = 0;
             // made by hand: no delay out of that
-            Action<string> toAnn = t => ann.Net.FromRelay(room.Topic, Convert.ToBase64String(room.Seal(Encoding.UTF8.GetBytes(t)))); int was = delay(ann, "Cy"), n = 0; long far = 1L << 40; string cyId = cy.Net.Id;
-            foreach (string back in new[] { "", "x", ann.Net.Id, ann.Net.Id + ":", ann.Net.Id + ":x", ann.Net.Id + ":-5", ann.Net.Id + ":0", ann.Net.Id + ":" + long.MaxValue, "00000000000000ab:5", ann.Net.Id + ":1" }) { toAnn("ECHO|" + cyId + "|Cy|" + Net.NowS() + "|" + (far + ++n) + ";" + back); Ok("relay delay: not from " + back, delay(ann, "Cy") == was); }
-            toAnn("ECHO|00000000000000ab|Nobody|" + Net.NowS() + "|5"); toAnn("ECHO|" + cyId + "|Cy|" + (Net.NowS() - 900) + "|" + (far + 99)); toAnn("ECHO|" + cyId); Ok("relay delay: nobody new from that", ann.Net.Friends().Count == 2);
+            Action<string> toAnn = t => ann.Net.FromRelay(room.Topic, Convert.ToBase64String(room.Seal(Encoding.UTF8.GetBytes(t)))); int n = 0; long far = Net.NowMs() + 200000; string cyId = cy.Net.Id;
+            Action<long, string> echo = (clock, back) => toAnn("ECHO|" + cyId + "|Cy|" + Net.NowS() + "|" + clock + ";" + back); echo(far, ann.Net.Id + ":" + (Net.NowMs() - 7000)); int was = delay(ann, "Cy"); Ok("relay delay: by hand: " + was, was >= 7000 && was < 7500);
+            foreach (string back in new[] { "", "x", ann.Net.Id, ann.Net.Id + ":", ann.Net.Id + ":x", ann.Net.Id + ":-5", ann.Net.Id + ":0", ann.Net.Id + ":" + long.MaxValue, "00000000000000ab:5", ann.Net.Id + ":" + (Net.NowMs() - 20000) }) { echo(far + ++n, back); Ok("relay delay: not from " + back, delay(ann, "Cy") == was); }
+            echo(far, ann.Net.Id + ":" + (Net.NowMs() - 3000)); Ok("relay delay: an old one again", delay(ann, "Cy") == was); foreach (long clock in new[] { 1L << 49, long.MaxValue, far + 900000, -5 }) { echo(clock, ann.Net.Id + ":" + (Net.NowMs() - 3000)); Ok("relay delay: a clock that can't be: " + clock, delay(ann, "Cy") == was); }
+            echo(far + ++n, ann.Net.Id + ":" + (Net.NowMs() - 3000)); Ok("relay delay: and the right one still counts", delay(ann, "Cy") >= 3000 && delay(ann, "Cy") < 3500);
+            toAnn("ECHO|00000000000000ab|Nobody|" + Net.NowS() + "|5"); toAnn("ECHO|" + cyId); Ok("relay delay: nobody new from that", ann.Net.Friends().Count == 2);
             foreach (var q in all) q.Net.Dispose(); relay.Stop();
         }
 
@@ -483,9 +486,19 @@ namespace PartySoundboard
             // an older version, which knows matches but no totals from 0; and one that doesn't know matches either
             Func<string, string> box = t => Convert.ToBase64String(room.Seal(Encoding.UTF8.GetBytes(t))); long no = Net.NowS() + 200; ann.Net.FromRelay(room.Topic, box("RESET|00000000000000bb|Old|" + Net.NowS() + "|" + no)); Ok("total: an older version starts only a match", ann.Net.Match == 0);
             ann.Net.FromRelay(room.Topic, box("HERE|00000000000000bb|Old|-|-|" + Net.NowS() + "|7|||" + no + ".6.0")); ann.Net.FromRelay(room.Topic, box("PLAY|00000000000000bb|Old|8|" + Net.NowS() + "||" + no + ".6.0")); Ok("total: of an older version: " + seen(ann, "Old"), seen(ann, "Old") == "2/1"); ann.Net.ResetMatch(true); Ok("total: also from 0", seen(ann, "Old") == "0/0");
+            // an older version passes on the match before we hear that the totals went along with it
+            ann.Net.Play(); long both = Net.NowS() + 400; ann.Net.FromRelay(room.Topic, box("PLAY|00000000000000bb|Old|9|" + Net.NowS() + "||" + both + ".9.0")); Ok("total: only the match so far", own(ann).StartsWith("0/") && own(ann) != "0/0"); lock (told) told.Clear();
+            ann.Net.FromRelay(room.Topic, box("RESET|00000000000000dd|Fay|" + Net.NowS() + "|" + both + "|all")); ann.Net.FromRelay(room.Topic, box("RESET|00000000000000dd|Fay|" + Net.NowS() + "|" + both + "|all")); lock (told) Ok("total: and then the totals: " + string.Join(", ", told), own(ann) == "0/0" && told.SequenceEqual(new[] { "Ann Fay False True" }));
             // rubbish, and news of it by way of somebody else
             foreach (string x in new[] { "x", "1", "-5.0", "5.-1", "1.2.3", long.MaxValue + ".0", (Net.NowS() + 99999) + ".0" }) { ann.Net.FromRelay(room.Topic, box("PLAY|00000000000000bb|Old|9|" + Net.NowS() + "|||" + x)); Ok("total: ignores " + x, own(ann) == "0/0"); }
             ann.Net.Play(); lock (told) told.Clear(); long next = Net.NowS() + 600; ann.Net.FromRelay(room.Topic, box("ALSO|00000000000000bb|Old|-|-|" + Net.NowS() + "|9|||" + next + ".9.0|" + next + ".9")); Ok("total: heard of by way of somebody else: " + string.Join(", ", told), own(ann) == "0/0" && seen(ann, "Old") == "0/0" && told.SequenceEqual(new[] { "Ann  False True" }));
+            // two have been here for long, and somebody whose PC slept comes back with a number from yesterday
+            var home = new Room(Room.NewCode()); var gil = new Box("Gil", "memory", true, false); var hal = new Box("Hal", "memory", true, false); int over = 0; gil.Net.Ended += r => Interlocked.Increment(ref over); gil.Net.NewHereMs = hal.Net.NewHereMs = 0;
+            Action<string> toGil = t => gil.Net.FromRelay(home.Topic, Convert.ToBase64String(home.Seal(Encoding.UTF8.GetBytes(t)))); gil.Net.Join(home); hal.Net.Join(new Room(home.Code)); Wait(() => gil.Net.Friends().Count == 1 && hal.Net.Friends().Count == 1, 8000);
+            gil.Net.Play(); Thread.Sleep(450); hal.Net.Play(); Thread.Sleep(450); hal.Net.Play(); Wait(() => seen(gil, "Hal") == "2/2", 5000); long old = Net.NowS() - 40000; toGil("HERE|00000000000000ab|Ida|-|-|" + Net.NowS() + "|7|||" + old + ".4.0|" + old + ".2");
+            Ok("total: an old number takes nothing away: " + own(gil) + " " + seen(gil, "Hal") + " " + seen(gil, "Ida"), Wait(() => own(gil) == "1/1" && seen(gil, "Hal") == "2/2" && seen(gil, "Ida") == "3/5", 9000) && over == 0);
+            Ok("total: nor when all know it", Wait(() => hal.Net.Match == 2 && hal.Net.Presses == 2 && seen(hal, "Gil") == "1/1", 8000)); Thread.Sleep(4500); Ok("total: nor later", Wait(() => own(gil) == "1/1" && seen(gil, "Hal") == "2/2" && own(hal) == "2/2", 8000) && over == 0);
+            long now2 = Net.NowS() + 5; toGil("HERE|00000000000000ab|Ida|-|-|" + Net.NowS() + "|7|||" + now2 + ".7.0|" + now2 + ".7"); Ok("total: a new one does", own(gil) == "0/0" && seen(gil, "Ida") == "0/0" && over == 2); gil.Net.Dispose(); hal.Net.Dispose();
             foreach (var q in all) q.Net.Dispose(); dee.Net.Dispose();
         }
 
@@ -568,6 +581,16 @@ namespace PartySoundboard
                 var side = All(f).OfType<Rail>().Single(); mouse(side, 32, 548 - 30); Ok("closer: at the foot of the bar", near.Visible && near.AccessibleName == "Ann's picture" && f.ClientRectangle.Contains(near.Bounds)); leave(side); Ok("closer: gone from there", !near.Visible); f.ShowPage(0);
                 ben.Net.Play(); PumpFor(300); var plays = All(f).OfType<Feed>().Single(); mouse(plays, 15, 16); Ok("closer: in recent plays: " + near.AccessibleName, near.Visible && near.AccessibleName == "Ben's picture"); leave(plays);
                 mouse(f.List, 15, FriendList.HeadRow + FriendList.Row + 18); show.Checked = false; near.Step(0, 1); Ok("closer: gone when pictures are turned off", !near.Visible); show.Checked = true; Ok("gif: back when they are on again", row(1) == mh);
+                // two friends with the same name, and a picture that arrives meanwhile
+                using (var one = new Portrait(Noise(11))) using (var two = new Portrait(Noise(12)))
+                {
+                    int drawn = 0; Portrait now = one; InvalidateEventHandler again2 = (s, e) => drawn++; near.Invalidated += again2; var place = new Rectangle(100, 100, 22, 22); near.Show(f.List, place, "Friend", () => now, new Size(940, 548)); drawn = 0;
+                    near.Show(f.List, place, "Friend", () => now, new Size(940, 548)); Ok("closer: the same isn't drawn again", drawn == 0); near.Show(f.List, place, "Friend", () => two, new Size(940, 548)); Ok("closer: somebody else with that name is", drawn > 0);
+                    near.Show(f.List, place, "Friend", () => now, new Size(940, 548)); drawn = 0; now = two; near.Step(5, 5); Ok("closer: another picture is", drawn > 0); near.Invalidated -= again2; near.Away();
+                }
+                // another window comes in front while the mouse stays there: then nothing opens by itself
+                leave(f.List); SendMessageW(f.Handle, 6, (IntPtr)1, IntPtr.Zero); mouse(f.List, 15, FriendList.HeadRow + FriendList.Row + 18); bool shown1 = near.Visible; SendMessageW(f.Handle, 6, IntPtr.Zero, IntPtr.Zero); Ok("closer: gone with the window", shown1 && !near.Visible);
+                ben.Net.Play(); PumpFor(400); mouse(f.List, 15, FriendList.HeadRow + FriendList.Row + 18); Ok("closer: and stays away", !near.Visible); mouse(f.List, 17, FriendList.HeadRow + FriendList.Row + 18); Ok("closer: until the mouse moves", near.Visible); leave(f.List); SendMessageW(f.Handle, 6, (IntPtr)1, IntPtr.Zero);
 
                 // one's own that moves
                 string anim = Path.Combine(data, "me.gif"), own = Path.Combine(data, "picture-large.bin"); File.WriteAllBytes(anim, RedToBlue()); string mine1 = row(0); f.ShowPage(2);
@@ -959,7 +982,7 @@ namespace PartySoundboard
             // someone who asks for the same files all the time
             var many = Enumerable.Range(0, 12).Select(i => dan.Add("s" + i, Tone(300 + 50 * i, 100))).ToArray(); dan.Net.SetMine(many); relay.Settled(dan.Box, eve.Box); dan.Net.RetryMs = 100; m0 = relay.Messages;
             for (int i = 0; i < 40; i++) { dan.Net.FromRelay(circle.Topic, Convert.ToBase64String(circle.Seal(Encoding.UTF8.GetBytes("WANT|00000000000000dd|Greedy|" + Net.NowS() + "|" + dan.Net.Id + "|" + string.Join(",", many.Select(x => x.Hash)) + "|lost")))); Thread.Sleep(50); }
-            Thread.Sleep(1000); Ok("asked for 480 files: " + (relay.Messages - m0) + " messages", relay.Messages - m0 >= 12 && relay.Messages - m0 <= 22);
+            Wait(() => relay.Messages - m0 >= 12, 20000); Thread.Sleep(1500); /* on a few cores the relay here waits for the same threads as the uploads */ Ok("asked for 480 files: " + (relay.Messages - m0) + " messages", relay.Messages - m0 >= 12 && relay.Messages - m0 <= 22);
 
             // "I'm here" fails once: said again, and friends see each circle
             var fin = new Giver("Fin", FakeRelay.Url, true); var gil = new Giver("Gil", FakeRelay.Url, true); var third = new Room(Room.NewCode()); fin.Net.AgainMs = 1500; gil.Net.Join(third); relay.Settled(gil.Box); foreach (var q in new[] { dan, eve }) q.Net.Dispose(); Thread.Sleep(1500);
@@ -1050,7 +1073,7 @@ namespace PartySoundboard
                 Ok("both counters show", PumpUntil(() => f.List.Rows.Skip(1).Any(r => r[2] == "1" && r[4] == "1"), 5000)); Press(f, reset);
                 Ok("the button: " + f.StatusText, PumpUntil(() => f.List.Rows.All(r => r[4] == "0") && f.List.Rows.Any(r => r[2] == "1") && f.StatusText == "New match: everyone starts at 0.", 5000)); still("new match");
                 // the totals too: asks first, and a double click is only one
-                var zero = find(f, "Reset total"); Press(f, zero); Ok("total: asks first: " + f.StatusText, f.StatusText.StartsWith("Set everyone's match and total to 0?") && f.List.Rows.Any(r => r[2] == "1")); Press(f, zero); Ok("total: a double click is one", f.List.Rows.Any(r => r[2] == "1")); foreach (var t in TooLong(f)) Ok("total: " + t, false);
+                var zero = find(f, "Reset total"); Press(f, zero); Ok("total: asks first: " + f.StatusText, f.StatusText.StartsWith("Set everyone's match and total to 0?") && f.List.Rows.Any(r => r[2] == "1")); for (int i = 0; i < 15; i++) { Press(f, zero); PumpFor(100); } Ok("total: Enter held down is one click", f.List.Rows.Any(r => r[2] == "1") && f.StatusText.StartsWith("Set everyone's match and total to 0?")); foreach (var t in TooLong(f)) Ok("total: " + t, false);
                 PumpFor(700); Press(f, zero); Ok("total: the button: " + f.StatusText, PumpUntil(() => f.List.Rows.All(r => r[2] == "0" && r[4] == "0") && f.StatusText == "All counters start at 0." && friends.All(q => q.Net.Friends().All(x => x.Presses == 0)), 5000)); still("totals reset");
                 // and how it ended, in place of the recent plays
                 Control swap = find(f, "Past matches"); var past = All(f).OfType<PastMatches>().Single(); var plays = All(f).OfType<Feed>().Single(); Ok("history: hidden at first", !past.Visible && plays.Visible); string[] lines = File.ReadAllLines(Path.Combine(data, "history.txt")); Ok("history: noted: " + string.Join(" / ", lines), lines.Length == 2 && lines[0].Contains("|match|Ann|Friend 1|1|") && lines[1].Contains("|total|Ann|Friend 1|1|"));

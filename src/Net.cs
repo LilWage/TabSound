@@ -222,9 +222,9 @@ namespace PartySoundboard
         public DateTime LastPlay = DateTime.MinValue, TryingSince = DateTime.UtcNow;
     }
 
-    /// Where a counter began, for one person: their presses at that moment (-1: not known yet), and the number of the
-    /// newest beginning they told us about.
-    public class Begun { public int Base = -1; public long No; }
+    /// Where a counter began, for one person: their presses at that moment (-1: not known yet), the number of the newest
+    /// beginning they told us about, and whether that is what they said themselves or only what we saw of them.
+    public class Begun { public int Base = -1; public long No; public bool Said; }
 
     /// One of the two counters everyone sees, this match and the total.
     class Counter
@@ -295,7 +295,8 @@ namespace PartySoundboard
         // same after a subtraction. All of it belongs to `gate`. Until somebody starts one, a match counts from coming
         // in and the total from the start.
         readonly Counter match = new Counter(), total = new Counter();
-        long joinedMs;
+        long joinedMs, joinedAt; // the second one as in the messages: the time, in seconds
+        public int NewHereMs = 30000; // so long after coming in, whatever we hear of was going on already
         int seqAtJoin;
         string matchRoom = "";
         bool owner;
@@ -341,7 +342,7 @@ namespace PartySoundboard
         static Net() { ServicePointManager.DefaultConnectionLimit = 20; }
 
         public static long NowS() { return (long)(DateTime.UtcNow - Epoch).TotalSeconds; }
-        static long NowMs() { return Clock.ElapsedMilliseconds + 1; }
+        internal static long NowMs() { return Clock.ElapsedMilliseconds + 1; }
 
         public static byte[] RandomBytes(int n)
         {
@@ -396,6 +397,7 @@ namespace PartySoundboard
                 misses = 0;
                 owner = made;
                 joinedMs = NowMs();
+                joinedAt = NowS();
                 match.Synced = total.Synced = false;
                 seqAtJoin = seq;
                 // back in the same room: the match goes on. In another one, our total does, until we hear of theirs.
@@ -555,12 +557,19 @@ namespace PartySoundboard
 
         Begun Of(Peer p, Counter c) { return c == match ? p.InMatch : p.InTotal; }
 
-        /// Call it inside `gate`. Until friends say where they stand, they begin with what they have now.
-        void Begin(Counter c, long no, int mine)
+        /// Call it inside `gate`. Until friends say where they stand, they begin with what they have now. If it was going on
+        /// before we came in, then with what they said last: they may not have heard of it either.
+        void Begin(Counter c, long no, int mine, bool before = false)
         {
             c.No = no;
             c.Base = mine;
-            foreach (var p in peers.Values) Of(p, c).Base = p.Presses;
+            foreach (var p in peers.Values)
+            {
+                var at = Of(p, c);
+                if (before && at.Said) continue;
+                at.Base = p.Presses;
+                at.Said = false;
+            }
         }
 
         static bool Possible(long m) { return m > 0 && m <= NowS() + 900; } // (clocks differ, and two can follow at once)
@@ -594,10 +603,12 @@ namespace PartySoundboard
                 bool news = false;
                 if (no > c.No && Possible(no))
                 {
-                    // the first thing we hear after coming in: it was going on already. Later: we missed the start.
-                    bool first = !c.Synced && NowMs() - joinedMs < 30000;
+                    // The first one we hear of, and it began before we came in: we have been in it all along, even if
+                    // whoever knew of it was away until now. (Clocks differ, so soon after coming in it always counts as
+                    // that.) Otherwise we missed the start.
+                    bool first = !c.Synced && (no <= joinedAt || NowMs() - joinedMs < NewHereMs);
                     if (!first) End(c, peer, b);
-                    Begin(c, no, first ? seqAtJoin : seq);
+                    Begin(c, no, first ? seqAtJoin : seq, first);
                     news = !first;
                 }
                 if (no == c.No)
@@ -605,10 +616,11 @@ namespace PartySoundboard
                     if (no > 0) c.Synced = true;
                     at.No = no;
                     at.Base = b;
+                    at.Said = true;
                     return news;
                 }
                 // sent before they heard of this one: what they pressed until then belongs to the one before
-                if (no < c.No && no >= at.No) { at.Base = peer.Presses; return false; }
+                if (no < c.No && no >= at.No) { at.Base = peer.Presses; at.Said = false; return false; }
             }
             if (at.Base < 0) at.Base = before;
             return false;
@@ -870,11 +882,12 @@ namespace PartySoundboard
                 bool all = p.Length > 5 && p[5] == "all";
                 lock (gate)
                 {
-                    if (m <= match.No) return; // it comes twice, and someone could send an old one again
-                    End(match);
-                    Begin(match, m, seq);
-                    match.Synced = true;
+                    // It comes twice, and someone could send an old one again. The match may be known already, from an
+                    // older version that doesn't pass on the total, or be older than one somebody else started meanwhile.
+                    bool newMatch = m > match.No;
                     all &= m > total.No;
+                    if (!newMatch && !all) return;
+                    if (newMatch) { End(match); Begin(match, m, seq); match.Synced = true; }
                     if (all) { End(total); Begin(total, m, seq); total.Synced = true; }
                 }
                 Started(who, false, all);
@@ -990,6 +1003,8 @@ namespace PartySoundboard
             string[] all = (text ?? "").Split(';');
             long theirs, back, now = NowMs();
             if (!long.TryParse(all[0], out theirs) || theirs <= peer.RelayMs || theirs > 1L << 50) return; // or an old one, sent again
+            // as with HI: their clock can't run ahead of ours, but the relay may have kept the last one for some minutes
+            if (peer.RelayMs != 0 && theirs - peer.RelayMs > (now - peer.RelayMsAt) + (now - peer.RelayMsAt) / 1000 + 600000) return;
             peer.RelayMs = theirs;
             peer.RelayMsAt = now;
             if (peer.OwedSince == 0) peer.OwedSince = now;
@@ -1008,7 +1023,7 @@ namespace PartySoundboard
             {
                 if (DateTime.UtcNow < pausedUntil || answers < 1) return;
                 long now = NowMs();
-                if (!peers.Values.Any(p => p.RelayMs != 0 && !p.Echoed && !Directly(p) && now - p.OwedSince >= EchoMs)) return;
+                if (!peers.Values.Any(p => p.RelayMs != 0 && !p.Echoed && !Directly(p) && now - p.OwedSince >= EchoMs && now - p.RelayMsAt < 60000)) return; // (who was silent for longer may be gone)
                 answers--; // from the same allowance as answers to newcomers
             }
             string msg = "ECHO|" + Id + "|" + Clean(Name) + "|" + NowS();

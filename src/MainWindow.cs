@@ -288,7 +288,7 @@ namespace PartySoundboard
         /// The picture under the mouse: where it is, whose, and how to get it; nothing if there is none.
         public event Action<Rectangle, string, Func<Portrait>> Over;
         static readonly Point Nowhere = new Point(-1, -1);
-        Point mouse = Nowhere;
+        Point mouse = Nowhere, left = Nowhere;
         public int TopRow { get { return top; } }
         int Visible1 { get { return Math.Max(1, (Look.Units(Height) - HeadRow) / Row); } }
         int MaxTop { get { return Math.Max(0, rows.Length - Visible1); } }
@@ -314,8 +314,19 @@ namespace PartySoundboard
         static Rectangle FaceAt(int line) { return new Rectangle(4, HeadRow + line * Row + (Row - 22) / 2, 22, 22); }
         Func<Portrait> PictureOf(string hash) { return () => Pictures(hash); }
 
-        protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); mouse = e.Location; Hover(); }
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); mouse = Nowhere; Hover(); }
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (e.Location == left) return; // Windows says so too when only something above it went away
+            left = Nowhere;
+            mouse = e.Location;
+            Hover();
+        }
+
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); mouse = left = Nowhere; Hover(); }
+
+        /// Another window is in front now: nothing shows here until the mouse really moves again.
+        public void Forget() { if (mouse != Nowhere) left = mouse; mouse = Nowhere; }
 
         void Hover()
         {
@@ -449,6 +460,7 @@ namespace PartySoundboard
         readonly Album album;
         readonly HashSet<string> noPicture = new HashSet<string>(); // those that couldn't be had, until the next room
         readonly Dictionary<string, string> smaller = new Dictionary<string, string>(); // the small picture to a large one that isn't here
+        static readonly Font offerLetter = Look.Bold(10f);
         readonly History history;
         PastMatches past;
         Card recent;
@@ -586,9 +598,9 @@ namespace PartySoundboard
             cfg.Trouble = () => Status(cfg.Unread ? "Your settings couldn't be read. Restart the app." : "Settings couldn't be saved: the file is in use.", true);
             if (cfg.Unread) cfg.Trouble();
             Look.Changed += Recolour;
-            Deactivate += (s, e) => { sounds.Stop(); StopMatchKey(); closeup.Away(); frames.Stop(); };
+            Deactivate += (s, e) => { sounds.Stop(); StopMatchKey(); lstFriends.Forget(); feed.Forget(); rail.Forget(); closeup.Away(); frames.Stop(); };
             // pictures move only while the window is in front or the mouse is on one, so that a game keeps the PC to itself
-            Activated += (s, e) => { Portrait.Calm = !SystemInformation.UIEffectsEnabled; frames.Start(); };
+            Activated += (s, e) => { Portrait.Calm = !Look.Moves; frames.Start(); };
             closeup.VisibleChanged += (s, e) => { if (closeup.Visible) frames.Start(); else if (ActiveForm != this) frames.Stop(); };
             frames.Tick += (s, e) => MovePictures();
             Activated += (s, e) => Ui(() => { if (dpi != 0 && Look.Dpi(this) != dpi && WindowState == FormWindowState.Normal) Suit(Look.Dpi(this), Screen.FromControl(this).WorkingArea); }); // changed while it was minimized
@@ -846,7 +858,7 @@ namespace PartySoundboard
                 var g = e.Graphics;
                 Color dot = offer != null ? Look.Warn : net.Waiting > 0 ? Look.Acc : Look.Faint;
                 using (var b = new SolidBrush(dot)) g.FillEllipse(b, 13, 15, 8, 8);
-                if (offer != null) Look.Face(g, offer.Name, false, OfferFace, Look.Bold(10f), FaceOf(offer.Picture));
+                if (offer != null) Look.Face(g, offer.Name, false, OfferFace, offerLetter, FaceOf(offer.Picture));
             };
             lblOffer = Look.Line(50, 40, 207, 20, 9.75f, Look.Fg);
             cardOffer.Controls.Add(lblOffer);
@@ -1397,7 +1409,7 @@ namespace PartySoundboard
         {
             StopMatchKey();
             double asked = Math.Abs((DateTime.UtcNow - totalAsked).TotalSeconds);
-            if (asked < .5) return; // a double click is only one
+            if (asked < .5) { totalAsked = DateTime.UtcNow; return; } // a double click is only one, and so is Enter held down
             if (asked >= 6)
             {
                 totalAsked = DateTime.UtcNow;
@@ -1727,7 +1739,9 @@ namespace PartySoundboard
                 if (data == null) noPicture.Add(s.Hash);
                 else if (cfg.Pictures == "on") album.Add(s.Hash, data, s.Ext == Picture.LargeExt);
                 RefreshFriends();
-                feed.Invalidate(); // what was played earlier shows it too
+                lstFriends.Invalidate(); // it may take the place of the small one
+                feed.Invalidate();       // what was played earlier shows it too
+                cardOffer.Invalidate(Look.Px(Rectangle.Inflate(OfferFace, 1, 1)));
                 return;
             }
             SoundFile f = null;

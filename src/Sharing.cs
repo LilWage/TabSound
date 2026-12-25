@@ -85,7 +85,7 @@ namespace PartySoundboard
         }
 
         /// The best picture somebody has, as its hash.
-        static string Face(Peer p) { return p.Large != null ? p.Large.Hash : p.Picture; }
+        static string Face(Peer p) { var big = p.Large; return big != null ? big.Hash : p.Picture; }
 
         public List<Offer> Shared()
         {

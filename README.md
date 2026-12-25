@@ -90,7 +90,7 @@ shows what you like, then click **Use it**. Friends in your room see it instead 
 to change or remove it.
 
 A GIF moves, for friends too: up to ten seconds of it, with at most 60 frames. To leave your PC to the game, pictures move
-only while PartySoundboard is the window in front or the mouse is on one, and never if animation effects are turned off in
+only while PartySoundboard is the window in front or the mouse is on one, and never if animations are turned off in
 Windows. Hold the mouse over a picture, also your own at the bottom left, to see it larger. Friends with v2.6 or older see a
 GIF standing still. A picture you chose before v2.7 looks a little blurry when it is large: choose it again to make it sharp.
 

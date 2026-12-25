@@ -86,14 +86,25 @@ namespace PartySoundboard
         /// The picture under the mouse: where it is, whose, and how to get it; nothing if there is none.
         public event Action<Rectangle, string, Func<Portrait>> Over;
         static readonly Point Nowhere = new Point(-1, -1);
-        Point mouse = Nowhere;
+        Point mouse = Nowhere, left = Nowhere;
 
         static Rectangle FaceAt(int i) { return new Rectangle(6, i * Row + (Row - 20) / 2 + 1, 20, 20); }
         int Shown { get { return Math.Min(plays.Count, Look.Units(Height) / Row); } }
         Func<Portrait> PictureOf(Play p) { return () => Pictures(p.Picture, p.Me); }
 
-        protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); mouse = e.Location; Hover(); }
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); mouse = Nowhere; Hover(); }
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (e.Location == left) return; // Windows says so too when only something above it went away
+            left = Nowhere;
+            mouse = e.Location;
+            Hover();
+        }
+
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); mouse = left = Nowhere; Hover(); }
+
+        /// Another window is in front now: nothing shows here until the mouse really moves again.
+        public void Forget() { if (mouse != Nowhere) left = mouse; mouse = Nowhere; }
 
         void Hover()
         {
@@ -213,6 +224,7 @@ namespace PartySoundboard
         const int W = 176, H = 206, Side = 152;
         static readonly Font body = Look.Bold(9.75f);
         Func<Portrait> who;
+        Portrait shown;
         string name = "";
         Control from;
 
@@ -235,7 +247,7 @@ namespace PartySoundboard
             var place = new Rectangle(x, Math.Max(8, Math.Min(room.Height - 8 - H, at.Top + at.Height / 2 - H / 2)), W, H);
             from = small;
             this.who = who;
-            if (this.name != name) { this.name = name; Invalidate(); }
+            if (this.name != name || shown != who()) { this.name = name; shown = who(); Invalidate(); } // (two can have the same name)
             AccessibleName = name + "'s picture";
             if (Look.At(this) != place) Look.Put(this, place);
             if (Visible) return;
@@ -243,14 +255,14 @@ namespace PartySoundboard
             Visible = true;
         }
 
-        public void Away() { from = null; who = null; Visible = false; }
+        public void Away() { from = null; who = null; shown = null; Visible = false; }
 
         public void Step(long then, long now)
         {
             if (!Visible) return;
             var p = who();
             if (p == null) Away(); // removed, or friends' pictures were turned off
-            else if (p.Moved(then, now)) Invalidate();
+            else if (p != shown || p.Moved(then, now)) { shown = p; Invalidate(); } // the large one may have arrived just now
         }
 
         protected override void OnResize(EventArgs e)
@@ -391,7 +403,7 @@ namespace PartySoundboard
         protected override void OnVisibleChanged(EventArgs e)
         {
             base.OnVisibleChanged(e);
-            timer.Enabled = Visible && SystemInformation.UIEffectsEnabled; // when Windows asks for less motion, it stands still
+            timer.Enabled = Visible && Look.Moves; // when Windows asks for less motion, it stands still
         }
 
         protected override void Dispose(bool disposing) { if (disposing) timer.Dispose(); base.Dispose(disposing); }

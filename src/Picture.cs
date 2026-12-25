@@ -418,6 +418,7 @@ namespace PartySoundboard
         static readonly System.Diagnostics.Stopwatch since = System.Diagnostics.Stopwatch.StartNew();
         /// Windows asks for less motion: every picture stays at its beginning.
         public static bool Calm;
+        public bool Large { get { return large != null; } }
         /// The time all pictures that move go by, in thousandths of a second.
         public static Func<long> Clock = () => since.ElapsedMilliseconds;
 
@@ -469,9 +470,10 @@ namespace PartySoundboard
     /// Where the pictures are kept: your own next to the settings, friends' in the folder "pictures".
     public class Album
     {
-        const int Most = 64, MostLarge = 32;
+        const int Most = 64, MostLarge = 32; // (a room holds 32 friends)
         readonly string own, ownLarge, folder;
         readonly Dictionary<string, Portrait> ready = new Dictionary<string, Portrait>();
+        readonly List<string> order = new List<string>(); // of these: the one that wasn't needed for longest is first
         readonly HashSet<string> absent = new HashSet<string>(); // looked for already
 
         /// Your own picture; null, and "" as its hash, without one.
@@ -535,7 +537,7 @@ namespace PartySoundboard
         {
             Portrait p;
             if (!SoundRef.IsHash(hash) || absent.Contains(hash)) return null;
-            if (ready.TryGetValue(hash, out p)) return p;
+            if (ready.TryGetValue(hash, out p)) { if (order[order.Count - 1] != hash) { order.Remove(hash); order.Add(hash); } return p; }
             try
             {
                 foreach (bool large in new[] { false, true })
@@ -562,8 +564,16 @@ namespace PartySoundboard
 
         Portrait Keep(string hash, Portrait p)
         {
-            if (ready.Count >= Most) { foreach (var old in ready.Values) old.Dispose(); ready.Clear(); }
+            // large ones take a few MB each
+            while (ready.Count >= Most || (p.Large && ready.Values.Count(x => x.Large) >= MostLarge))
+            {
+                string old = ready.Count >= Most ? order[0] : order.First(x => ready[x].Large);
+                ready[old].Dispose();
+                ready.Remove(old);
+                order.Remove(old);
+            }
             absent.Remove(hash);
+            order.Add(hash);
             return ready[hash] = p;
         }
 
@@ -745,6 +755,7 @@ namespace PartySoundboard
         readonly RoundButton use;
         readonly string name;
         Portrait now;
+        bool busy;
         /// The small picture, and the large one.
         public event Action<byte[], byte[]> Used;
         public event Action Cancelled;
@@ -801,11 +812,13 @@ namespace PartySoundboard
 
         public void Use()
         {
-            if (!use.Enabled) return;
+            if (busy) return;
             byte[] small = view.Cut(), large = gif == null ? LargePicture.Still(photo, view.Part) : null;
             if (gif == null) { if (Used != null) Used(small, large); return; }
             // every frame of it is cut: that can take a few seconds
-            use.Enabled = view.Enabled = zoom.Enabled = false;
+            busy = true;
+            if (view.Focused || zoom.Focused) use.Focus(); // not on to Cancel, where another Enter would end it
+            view.Enabled = zoom.Enabled = false;
             use.Text = "One moment…";
             var part = view.Part;
             int wide = photo.Width;

@@ -565,6 +565,18 @@ namespace PartySoundboard
         static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
         [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
         static extern int SetWindowTheme(IntPtr hwnd, string app, string list);
+        [DllImport("user32.dll")]
+        static extern bool SystemParametersInfoW(int what, int n, out int value, int save);
+
+        /// False if Windows is set to show no animations (Settings, Accessibility, Visual effects).
+        public static bool Moves
+        {
+            get
+            {
+                int on;
+                return SystemInformation.UIEffectsEnabled && (!SystemParametersInfoW(0x1042, 0, out on, 0) || on != 0); // SPI_GETCLIENTAREAANIMATION
+            }
+        }
 
         /// A black title bar (Windows 10 1809 and later) with round corners on Windows 11. Older Windows keeps its usual frame.
         public static void Frame(Form f)
@@ -1110,11 +1122,19 @@ namespace PartySoundboard
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            if (Over == null) return;
+            bool still = e.Location == left; // Windows says so too when only something above it went away
+            mouse = e.Location;
+            if (Over == null || still) return;
+            left = Nowhere;
             if (FaceAt.Contains(Look.Units(e.X), Look.Units(e.Y))) Over(FaceAt, me, () => face); else Over(Rectangle.Empty, "", null);
         }
 
-        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (Over != null) Over(Rectangle.Empty, "", null); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); mouse = left = Nowhere; if (Over != null) Over(Rectangle.Empty, "", null); }
+
+        static readonly Point Nowhere = new Point(-1, -1);
+        Point mouse = Nowhere, left = Nowhere;
+        /// Another window is in front now: nothing shows here until the mouse really moves again.
+        public void Forget() { left = mouse; }
 
         /// Draws your picture again if it moves and shows something else by now.
         public void Step(long then, long now) { if (face != null && face.Moved(then, now)) Invalidate(Look.Px(Rectangle.Inflate(FaceAt, 1, 1))); }
