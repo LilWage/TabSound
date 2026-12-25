@@ -29,7 +29,7 @@ namespace PartySoundboard
             readonly Dictionary<string, byte[]> files = new Dictionary<string, byte[]>();
             public string Put(byte[] b) { lock (files) { string n = "file" + files.Count + ".bin"; files[n] = b; Stored.Add(b); return n; } }
             public void Lose() { lock (files) foreach (var k in files.Keys.ToArray()) files[k] = null; }
-            public bool Down; public int SlowMs, Broken; // Broken: so many messages fail
+            public bool Down; public int SlowMs, Broken, LateMs; // Broken: so many messages fail; LateMs: how long the others take
             public void Cut() { Down = true; lock (lines) { foreach (var r in lines) try { r.Abort(); } catch (Exception) { } lines.Clear(); } }
             public bool Short;                                 // too fast, but not used up
             public DateTime Reset = DateTime.UtcNow;
@@ -89,7 +89,7 @@ namespace PartySoundboard
                 }
                 if (c.Request.HttpMethod == "POST")
                 {
-                    string m = new StreamReader(c.Request.InputStream).ReadToEnd(); c.Response.Close(); var on = OnMessage; if (on != null) on(m.Length);
+                    string m = new StreamReader(c.Request.InputStream).ReadToEnd(); c.Response.Close(); var on = OnMessage; if (on != null) on(m.Length); if (LateMs > 0) Thread.Sleep(LateMs);
                     lock (lines) { Messages++; Tell("{\"id\":\"m" + ++next + "\",\"event\":\"message\",\"message\":\"" + m + "\"}\n"); }
                     return;
                 }
@@ -115,7 +115,7 @@ namespace PartySoundboard
             public SoundRef Last;
             public Box(string name, string relay, bool local, bool noDirect)
             {
-                Net = new Net { Name = name, RelayBase = relay, NoDirect = noDirect };
+                Net = new Net { Name = name, RelayBase = relay, NoDirect = noDirect, EchoMs = int.MaxValue }; // (that message would come in the middle of what is counted)
                 if (local) Net.Bind = IPAddress.Loopback;
                 Net.Played += (who, me, s, extra, face) => { if (!me) lock (Heard) { Heard.Add(who); Last = s; LastExtra = extra; } };
                 Net.Info += s => { lock (Heard) Said.Add(s); if (Loud) Console.WriteLine("  [" + name + "] " + s); };
@@ -278,7 +278,7 @@ namespace PartySoundboard
             if (args.Length == 4 && args[0] == "update") return UpdateTests(args[1], args[2], args[3]);
             if (args.Length == 3 && args[0] == "ui") return UiTests(args[1], args[2] == "-" ? null : args[2]);
             if (args.Length == 3 && args[0] == "rename") return RenameTests(args[1], args[2]);
-            KeyChecks(); FileChecks(); ConvertChecks(); string pictures = args.Contains("pictures") ? Directory.CreateDirectory("pictures").FullName : null; FontChecks(); FittingChecks(); ScaleChecks(pictures); ProgramChecks(pictures); PictureChecks(); FaceChecks(pictures); if (!args.Contains("nosound")) OneAtATime(); ShareChecks(); PictureShareChecks(); ReviewChecks();
+            KeyChecks(); FileChecks(); ConvertChecks(); string pictures = args.Contains("pictures") ? Directory.CreateDirectory("pictures").FullName : null; FontChecks(); FittingChecks(); ScaleChecks(pictures); ProgramChecks(pictures); PictureChecks(); LargePictureChecks(); FaceChecks(pictures); if (!args.Contains("nosound")) OneAtATime(); ShareChecks(); PictureShareChecks(); DelayChecks(); TotalChecks(); ReviewChecks();
             if (args.Contains("new")) { Console.WriteLine(good + " ok, " + bad + " failed"); return bad; }
             // room codes and sealing
             Ok("code tidy", Room.Normalize(" k7q2 m9xd-4ptw ") == "K7Q2-M9XD-4PTW");
@@ -409,7 +409,7 @@ namespace PartySoundboard
             f1.Net.Join(new Room(room2.Code)); Ok("kept after joining again", Wait(() => count(e1, "Fay") == 1 && count(h1, "Fay") == 1, 6000));
             // matches: everyone's counter starts again at the same moment, the totals stay. Eve made the room; Hal is only on the relay
             Func<Box, string, int> match = (who, name) => who.Net.Friends().Where(q => q.Name == name).Select(q => q.Match).DefaultIfEmpty(-1).First(); var started = new List<string>();
-            var all4 = new[] { e1, f1, g1, h1 }; foreach (var q in all4) { var q2 = q; q.Net.MatchStarted += (who, mine) => { lock (started) started.Add(q2.Net.Name + " " + who + " " + mine); }; }
+            var all4 = new[] { e1, f1, g1, h1 }; foreach (var q in all4) { var q2 = q; q.Net.MatchStarted += (who, mine, total) => { lock (started) started.Add(q2.Net.Name + " " + who + " " + mine + (total ? " total" : "")); }; }
             Ok("before the first match it counts from coming in", match(h1, "Eve") == 3 && e1.Net.Match == 3 && match(e1, "Hal") == 0); Ok("without a creator everyone may", all4.All(q => q.Net.CanReset));
             e1.Net.Join(new Room(room2.Code), true); Ok("only the creator may", Wait(() => e1.Net.CanReset && !f1.Net.CanReset && !g1.Net.CanReset && !h1.Net.CanReset, 6000) && !f1.Net.ResetMatch() && !h1.Net.ResetMatch());
             Ok("everyone back", Wait(() => all4.All(q => q.Net.Friends().Count == 3), 6000)); Ok("a new match", e1.Net.ResetMatch());
@@ -500,7 +500,7 @@ namespace PartySoundboard
             // what the window says fits into it
             // the line at the top is narrowest on the Room page in a room: 470 pixels, with room to spare
             using (var small = Look.Body(9.75f)) foreach (var t in new[] { "Today's relay messages are used up. Back at 18:26.", "Too fast for the relay. It is back in a few seconds.", "Only direct friends heard it. The relay is back at 18:26.", "No update: you have the latest version, v10.10.10.", "Connecting to your friends directly again.", "Hidden. Your presses go through the relay now.", "Couldn't ask GitHub for updates. Try again later.",
-                "Couldn't find this PC's address. The relay still works.", "The relay isn't answering. Trying again.", "The relay can't be reached. Trying again.", "The relay takes no more files for now. Try again later.", "The Tab sound is gone. Choose it again in Sounds.", "Your settings couldn't be read. Restart the app.", "Settings couldn't be saved: the file is in use.", "Only you heard that: nobody else is here.", "Only whoever made the room can start a new match.", "Press the key for a new match. Esc stops, Del removes it.", "Ctrl+Shift+Alt+Num 5 starts a new match, also in a game.", "New match. Some friends hear of it when the relay is back.", "Still looking for whoever made the room. Try again in a moment.", "Get a new code? Friends have to join again. Click once more.", "New code. Click Copy and send it to your friends.", "The recording was thrown away, because you left the page.", "v10.10.10 is out. Click the button to install it." })
+                "Couldn't find this PC's address. The relay still works.", "The relay isn't answering. Trying again.", "The relay can't be reached. Trying again.", "The relay takes no more files for now. Try again later.", "The Tab sound is gone. Choose it again in Sounds.", "Your settings couldn't be read. Restart the app.", "Settings couldn't be saved: the file is in use.", "Only you heard that: nobody else is here.", "Only whoever made the room can start a new match.", "Press the key for a new match. Esc stops, Del removes it.", "Ctrl+Shift+Alt+Num 5 starts a new match, also in a game.", "New match. Some friends hear of it when the relay is back.", "Reset. Some friends hear of it when the relay is back.", "Set everyone's match and total to 0? Click once more.", "Only whoever made the room can reset the total.", "All counters started again at 0.", "Still looking for whoever made the room. Try again in a moment.", "Get a new code? Friends have to join again. Click once more.", "New code. Click Copy and send it to your friends.", "The recording was thrown away, because you left the page.", "v10.10.10 is out. Click the button to install it." })
                 Ok("fits: " + t, System.Windows.Forms.TextRenderer.MeasureText(t, small).Width <= 440);
 
             // from an older version, without counts

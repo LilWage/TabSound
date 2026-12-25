@@ -83,6 +83,36 @@ namespace PartySoundboard
         }
 
         public int Count { get { return plays.Count; } }
+        /// The picture under the mouse: where it is, whose, and how to get it; nothing if there is none.
+        public event Action<Rectangle, string, Func<Portrait>> Over;
+        static readonly Point Nowhere = new Point(-1, -1);
+        Point mouse = Nowhere;
+
+        static Rectangle FaceAt(int i) { return new Rectangle(6, i * Row + (Row - 20) / 2 + 1, 20, 20); }
+        int Shown { get { return Math.Min(plays.Count, Look.Units(Height) / Row); } }
+        Func<Portrait> PictureOf(Play p) { return () => Pictures(p.Picture, p.Me); }
+
+        protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); mouse = e.Location; Hover(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); mouse = Nowhere; Hover(); }
+
+        void Hover()
+        {
+            if (Over == null) return;
+            int x = Look.Units(mouse.X), y = Look.Units(mouse.Y), i = mouse == Nowhere || x < 0 || y < 0 || x > 30 ? -1 : y / Row;
+            if (i < 0 || i >= Shown) Over(Rectangle.Empty, "", null);
+            else Over(FaceAt(i), plays[i].Who, PictureOf(plays[i]));
+        }
+
+        /// Draws the pictures again that move and show something else by now.
+        public void Step(long then, long now)
+        {
+            for (int i = 0; i < Shown; i++)
+            {
+                var p = PictureOf(plays[i])();
+                if (p != null && p.Moved(then, now)) Invalidate(Look.Px(Rectangle.Inflate(FaceAt(i), 1, 1)));
+            }
+        }
+
         /// The picture with this hash, or whose own it is; null for the first letter.
         public Func<string, bool, Portrait> Pictures = (hash, me) => null;
 
@@ -93,9 +123,10 @@ namespace PartySoundboard
             AccessibilityNotifyClients(AccessibleEvents.NameChange, -1);
             AccessibleDescription = who + " played " + what;
             Invalidate();
+            if (mouse != Nowhere) Hover(); // another one is under it now
         }
 
-        public void Clear() { plays.Clear(); Invalidate(); }
+        public void Clear() { plays.Clear(); Invalidate(); if (mouse != Nowhere) Hover(); }
 
         static string Ago(DateTime t)
         {
@@ -121,7 +152,7 @@ namespace PartySoundboard
                 var p = plays[i];
                 int y = i * Row;
                 Look.Thin(g, Look.Edge, 4, y, W - 8, 1);
-                Look.Face(g, p.Who, p.Me, new RectangleF(6, y + (Row - 20) / 2f + 1, 20, 20), letter, Pictures(p.Picture, p.Me));
+                Look.Face(g, p.Who, p.Me, FaceAt(i), letter, Pictures(p.Picture, p.Me));
                 int whenW = 70, keyW = p.Key == "" ? 0 : Look.Width(g, p.Key, key) + 14, right = W - whenW - 6 - (keyW > 0 ? keyW + 10 : 0);
                 int x = 34;
                 foreach (var part in new[] { Tuple.Create(p.Who, bold, Look.Fg), Tuple.Create("played", small, Look.Dim), Tuple.Create(p.What, body, Look.SecLight) })
@@ -173,6 +204,78 @@ namespace PartySoundboard
                 }
                 public override Rectangle Bounds { get { var f = parent.feed; return f.RectangleToScreen(new Rectangle(0, Look.Px(i * Row), f.Width, Look.Px(Row))); } }
             }
+        }
+    }
+
+    /// Somebody's picture up close, next to the small one while the mouse is on that. The mouse goes through it.
+    public class Closeup : Control
+    {
+        const int W = 176, H = 206, Side = 152;
+        static readonly Font body = Look.Bold(9.75f);
+        Func<Portrait> who;
+        string name = "";
+        Control from;
+
+        public Closeup()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            Size = new Size(W, H);
+            BackColor = Look.Card;
+            TabStop = false;
+            Visible = false;
+            AccessibleRole = AccessibleRole.Graphic;
+        }
+
+        /// `at`: the small picture, as a place in the window; `room`: how large that is. Without a picture it goes away.
+        public void Show(Control small, Rectangle at, string name, Func<Portrait> who, Size room)
+        {
+            if (who == null || who() == null) { if (from == small) Away(); return; }
+            int x = at.Right + 8;
+            if (x + W > room.Width - 8) x = at.Left - 8 - W;
+            var place = new Rectangle(x, Math.Max(8, Math.Min(room.Height - 8 - H, at.Top + at.Height / 2 - H / 2)), W, H);
+            from = small;
+            this.who = who;
+            if (this.name != name) { this.name = name; Invalidate(); }
+            AccessibleName = name + "'s picture";
+            if (Look.At(this) != place) Look.Put(this, place);
+            if (Visible) return;
+            BringToFront();
+            Visible = true;
+        }
+
+        public void Away() { from = null; who = null; Visible = false; }
+
+        public void Step(long then, long now)
+        {
+            if (!Visible) return;
+            var p = who();
+            if (p == null) Away(); // removed, or friends' pictures were turned off
+            else if (p.Moved(then, now)) Invalidate();
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            var before = Region;
+            using (var p = Look.Round(new RectangleF(0, 0, Width, Height), Look.Px(Look.CardRadius))) Region = new Region(p);
+            if (before != null) before.Dispose();
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x84) { m.Result = (IntPtr)(-1); return; } // what is behind it gets the mouse
+            base.WndProc(ref m);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            int w, h;
+            var g = Look.Start(e, this, out w, out h);
+            g.Clear(BackColor);
+            Look.Outline(g, Look.Stroke, 1, new RectangleF(0.5f, 0.5f, w - 1, h - 1), Look.CardRadius, false);
+            var p = who == null ? null : who();
+            if (p != null) p.Paint(g, new RectangleF((w - Side) / 2f, 12, Side, Side));
+            Look.Draw(g, name, body, new Rectangle(8, 12 + Side + 8, w - 16, 24), Look.Head, Look.OneLine | TextFormatFlags.HorizontalCenter);
         }
     }
 

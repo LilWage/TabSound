@@ -1091,14 +1091,33 @@ namespace PartySoundboard
                 value = value ?? "";
                 if (me == value) return;
                 me = value;
-                tip.SetToolTip(this, me == "" ? "No name yet: set it in Settings" : me + ", that's you");
+                Tip();
                 Invalidate(); // the picture at the foot
             }
         }
 
         Portrait face;
         /// Your own picture; null for the first letter of your name.
-        public Portrait Face { set { face = value; Invalidate(); } }
+        public Portrait Face { set { face = value; Tip(); Invalidate(); } }
+
+        /// Not over a picture: that shows up close then, with the name.
+        void Tip() { tip.SetToolTip(this, face != null ? "" : me == "" ? "No name yet: set it in Settings" : me + ", that's you"); }
+
+        /// Your picture is under the mouse: where it is; nothing when it no longer is.
+        public event Action<Rectangle, string, Func<Portrait>> Over;
+        Rectangle FaceAt { get { return new Rectangle(17, Look.Units(Height) - 44, 30, 30); } }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (Over == null) return;
+            if (FaceAt.Contains(Look.Units(e.X), Look.Units(e.Y))) Over(FaceAt, me, () => face); else Over(Rectangle.Empty, "", null);
+        }
+
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (Over != null) Over(Rectangle.Empty, "", null); }
+
+        /// Draws your picture again if it moves and shows something else by now.
+        public void Step(long then, long now) { if (face != null && face.Moved(then, now)) Invalidate(Look.Px(Rectangle.Inflate(FaceAt, 1, 1))); }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -1114,7 +1133,7 @@ namespace PartySoundboard
                 float h = p.On ? 32 : 12;
                 Look.Fill(g, Look.Head, new RectangleF(-4, Look.At(p).Top + (Look.At(p).Height - h) / 2, 8, h), 4);
             }
-            Look.Face(g, me == "" ? "?" : me, true, new RectangleF(17, H - 44, 30, 30), letter, face);
+            Look.Face(g, me == "" ? "?" : me, true, FaceAt, letter, face);
         }
     }
 

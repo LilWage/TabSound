@@ -1,13 +1,17 @@
-// The round pictures of people: your own, cut out of a photo, and the ones friends have.
-// What friends send is never opened as a picture file: it is 96 by 96 plain pixels, so there is nothing in it to read wrong.
+// The round pictures of people: your own, cut out of a photo or a GIF, and the ones friends have.
+// What friends send is never opened as a picture file. The small picture is 96 by 96 plain pixels, for every version of
+// PartySoundboard. The large one is 192 by 192, also plain pixels, or if it moves, the numbers of colours in a list, packed
+// with Deflate like in a zip: it has to unpack to exactly as many as it says, or it is thrown away.
 using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace PartySoundboard
@@ -15,44 +19,76 @@ namespace PartySoundboard
     public static class Picture
     {
         public const int Side = 96, Size = Side * Side * 3; // blue, green and red, row by row from the top
-        public const string Ext = "pic";                    // in a SoundRef; no sound can be called that
+        public const string Ext = "pic", LargeExt = "big";  // in a SoundRef; no sound can be called that
         const int MaxFile = 20 * 1024 * 1024, MaxPixels = 40 * 1000 * 1000;
 
         /// A friend's picture as something to fetch.
         public static SoundRef Ref(string hash) { return new SoundRef { Hash = hash, Ext = Ext, Size = Size, Title = "picture" }; }
 
+        /// The larger one of the same friend.
+        public static SoundRef LargeRef(string hash, int size) { return new SoundRef { Hash = hash, Ext = LargeExt, Size = size, Title = "picture" }; }
+
+        /// Whether that is a picture and not a sound.
+        public static bool Is(SoundRef s) { return s.Ext == Ext || s.Ext == LargeExt; }
+
+        /// Whether a file that arrived really is the kind of picture it was announced as.
+        public static bool Good(SoundRef s, byte[] data) { return s.Ext == Ext ? data.Length == Size : LargePicture.Read(data) != null; }
+
+        /// How the large one is announced: its hash and its size. "" for none.
+        public static string PackLarge(SoundRef s) { return s == null ? "" : s.Hash + "." + s.Size; }
+
+        /// Null if it isn't one.
+        public static SoundRef ParseLarge(string s)
+        {
+            string[] p = (s ?? "").Split('.');
+            int size;
+            return p.Length == 2 && SoundRef.IsHash(p[0]) && int.TryParse(p[1], out size) && size > 0 && size <= LargePicture.MaxSize ? LargeRef(p[0], size) : null;
+        }
+
         public static Bitmap ToBitmap(byte[] b)
         {
             if (b == null || b.Length != Size) throw new ArgumentException("not a picture");
-            var pic = new Bitmap(Side, Side, PixelFormat.Format24bppRgb);
-            var d = pic.LockBits(new Rectangle(0, 0, Side, Side), ImageLockMode.WriteOnly, PixelFormat.Format24bppRgb);
-            try { for (int y = 0; y < Side; y++) Marshal.Copy(b, y * Side * 3, new IntPtr(d.Scan0.ToInt64() + y * d.Stride), Side * 3); }
+            return ToBitmap(b, 0, Side);
+        }
+
+        /// Plain pixels from `at` on, as a picture with that many on each side.
+        public static Bitmap ToBitmap(byte[] b, int at, int side)
+        {
+            var pic = new Bitmap(side, side, PixelFormat.Format24bppRgb);
+            var d = pic.LockBits(new Rectangle(0, 0, side, side), ImageLockMode.WriteOnly, PixelFormat.Format24bppRgb);
+            try { for (int y = 0; y < side; y++) Marshal.Copy(b, at + y * side * 3, new IntPtr(d.Scan0.ToInt64() + y * d.Stride), side * 3); }
             finally { pic.UnlockBits(d); }
             return pic;
         }
 
-        public static byte[] ToBytes(Bitmap pic)
+        public static byte[] ToBytes(Bitmap pic, int side = Side)
         {
-            var b = new byte[Size];
-            var d = pic.LockBits(new Rectangle(0, 0, Side, Side), ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
-            try { for (int y = 0; y < Side; y++) Marshal.Copy(new IntPtr(d.Scan0.ToInt64() + y * d.Stride), b, y * Side * 3, Side * 3); }
+            var b = new byte[side * side * 3];
+            var d = pic.LockBits(new Rectangle(0, 0, side, side), ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+            try { for (int y = 0; y < side; y++) Marshal.Copy(new IntPtr(d.Scan0.ToInt64() + y * d.Stride), b, y * side * 3, side * 3); }
             finally { pic.UnlockBits(d); }
             return b;
         }
 
         /// Nothing from outside the circle stays in it: the corners repeat the circle's edge, so it still looks right when it is drawn smaller.
-        public static byte[] OnlyCircle(byte[] b)
+        public static byte[] OnlyCircle(byte[] b, int side = Side)
         {
-            const double mid = (Side - 1) / 2.0, edge = Side / 2.0 - 1;
-            for (int y = 0; y < Side; y++)
-                for (int x = 0; x < Side; x++)
+            double mid = (side - 1) / 2.0, edge = side / 2.0 - 1;
+            for (int y = 0; y < side; y++)
+                for (int x = 0; x < side; x++)
                 {
                     double dx = x - mid, dy = y - mid, far = Math.Sqrt(dx * dx + dy * dy);
-                    if (far <= Side / 2.0) continue;
-                    int source = (int)Math.Round(mid + dy * edge / far) * Side + (int)Math.Round(mid + dx * edge / far);
-                    Array.Copy(b, source * 3, b, (y * Side + x) * 3, 3);
+                    if (far <= side / 2.0) continue;
+                    int source = (int)Math.Round(mid + dy * edge / far) * side + (int)Math.Round(mid + dx * edge / far);
+                    Array.Copy(b, source * 3, b, (y * side + x) * 3, 3);
                 }
             return b;
+        }
+
+        /// The circle in a part of a picture, as plain pixels.
+        public static byte[] Cut(Image source, RectangleF part, int side)
+        {
+            using (var b = Draw(source, part, side, side)) return OnlyCircle(ToBytes(b, side), side);
         }
 
         /// Part of a picture, drawn at another size.
@@ -72,13 +108,18 @@ namespace PartySoundboard
         }
 
         /// The person's own file, turned the right way up and no larger than needed. Null, and why, if it can't be used.
-        public static Bitmap Open(string path, out string why)
+        public static Bitmap Open(string path, out string why) { byte[] gif; return Open(path, out why, out gif); }
+
+        /// `gif`: the whole file, if it is one that moves. The picture is its beginning then.
+        public static Bitmap Open(string path, out string why, out byte[] gif)
         {
             why = null;
+            gif = null;
             try
             {
                 if (new FileInfo(path).Length > MaxFile) { why = "That file is too large: up to 20 MB works."; return null; }
-                using (var m = new MemoryStream(File.ReadAllBytes(path))) // the file itself stays free
+                byte[] file = File.ReadAllBytes(path);
+                using (var m = new MemoryStream(file)) // the file itself stays free
                 using (var full = Image.FromStream(m, false, false))      // only its first lines so far
                 {
                     if (full is Metafile) throw new ArgumentException(); // a list of drawing commands, not a photo
@@ -86,6 +127,7 @@ namespace PartySoundboard
                     double s = Math.Min(1, Math.Min(640.0 / Math.Min(full.Width, full.Height), 4096.0 / Math.Max(full.Width, full.Height)));
                     var pic = Draw(full, new RectangleF(0, 0, full.Width, full.Height), Math.Max(1, (int)Math.Round(full.Width * s)), Math.Max(1, (int)Math.Round(full.Height * s)));
                     pic.RotateFlip(Turn(full));
+                    if (LargePicture.Moves(full)) gif = file;
                     return pic;
                 }
             }
@@ -115,31 +157,304 @@ namespace PartySoundboard
         }
     }
 
+    /// The large picture of somebody: one frame, or several that follow each other.
+    ///
+    /// As a file: "PB", 1, how many frames. One frame: its pixels. More: for each frame how long it shows, in hundredths
+    /// of a second; 255 colours of three bytes; and packed, for each pixel of each frame the number of its colour, or 255
+    /// where nothing has changed since the frame before.
+    public class LargePicture
+    {
+        public const int Side = 192, MaxFrames = 60, MaxSize = 1000 * 1024;
+        const int Head = 4, Pixels = Side * Side, Colours = 255, Same = 255;
+        const int MaxTime = 1000; // hundredths of a second: longer GIFs start again after that
+        byte[] file;              // one frame: the pixels are in there
+        byte[][] frames;          // more: the numbers of the colours; which ones begins at `list` in the file
+        int list;
+        int[] ends;               // the thousandth of a second at which each frame ends
+
+        LargePicture() { }
+
+        public int Frames { get { return frames == null ? 1 : frames.Length; } }
+
+        /// Null if it isn't exactly such a file.
+        public static LargePicture Read(byte[] b)
+        {
+            if (b == null || b.Length < Head || b.Length > MaxSize || b[0] != 'P' || b[1] != 'B' || b[2] != 1) return null;
+            int n = b[3];
+            if (n == 1) return b.Length == Head + Pixels * 3 ? new LargePicture { file = b } : null;
+            int from = Head + n + Colours * 3;
+            if (n == 0 || n > MaxFrames || b.Length <= from) return null;
+            var p = new LargePicture { file = b, list = Head + n, frames = new byte[n][], ends = new int[n] };
+            for (int i = 0; i < n; i++)
+            {
+                if (b[Head + i] < 2) return null; // faster than any screen should have to
+                p.ends[i] = (i == 0 ? 0 : p.ends[i - 1]) + b[Head + i] * 10;
+            }
+            try
+            {
+                using (var z = new DeflateStream(new MemoryStream(b, from, b.Length - from), CompressionMode.Decompress))
+                {
+                    byte[] before = null;
+                    for (int i = 0; i < n; i++)
+                    {
+                        var f = new byte[Pixels];
+                        for (int got = 0, k; got < Pixels; got += k) if ((k = z.Read(f, got, Pixels - got)) <= 0) return null;
+                        for (int k = 0; k < Pixels; k++)
+                            if (f[k] == Same)
+                            {
+                                if (before == null) return null;
+                                f[k] = before[k];
+                            }
+                        p.frames[i] = before = f;
+                    }
+                    if (z.ReadByte() >= 0) return null; // more than it says
+                }
+            }
+            catch (Exception) { return null; } // not packed like that
+            return p;
+        }
+
+        /// Which frame shows at that time, in thousandths of a second. It starts again after the last one.
+        public int At(long time)
+        {
+            if (frames == null) return 0;
+            long t = time % ends[ends.Length - 1];
+            for (int i = 0; ; i++) if (t < ends[i]) return i;
+        }
+
+        public Bitmap ToBitmap(int frame)
+        {
+            if (frames == null) return Picture.ToBitmap(file, Head, Side);
+            var b = new byte[Pixels * 3];
+            byte[] f = frames[frame];
+            for (int i = 0; i < Pixels; i++)
+            {
+                int c = list + f[i] * 3;
+                b[i * 3] = file[c];
+                b[i * 3 + 1] = file[c + 1];
+                b[i * 3 + 2] = file[c + 2];
+            }
+            return Picture.ToBitmap(b, 0, Side);
+        }
+
+        // ---- making one
+
+        /// One that stands still, from a part of a photo.
+        public static byte[] Still(Image photo, RectangleF part)
+        {
+            var b = new byte[Head + Pixels * 3];
+            b[0] = (byte)'P'; b[1] = (byte)'B'; b[2] = 1; b[3] = 1;
+            Picture.Cut(photo, part, Side).CopyTo(b, Head);
+            return b;
+        }
+
+        /// Whether that is a GIF with more than one frame.
+        public static bool Moves(Image i)
+        {
+            return i.RawFormat.Guid == ImageFormat.Gif.Guid && i.GetFrameCount(FrameDimension.Time) > 1;
+        }
+
+        /// The person's own GIF. `part` is meant for its beginning when that is `wide` pixels wide.
+        public static byte[] FromGif(byte[] gif, RectangleF part, int wide)
+        {
+            using (var m = new MemoryStream(gif))
+            using (var all = Image.FromStream(m, false, false))
+            {
+                float k = all.Width / (float)wide;
+                part = new RectangleF(part.X * k, part.Y * k, part.Width * k, part.Height * k);
+                int[] times = Times(all);
+                int count = 0;
+                for (int sum = 0; count < times.Length && sum < MaxTime; count++) sum += times[count];
+                // too many frames: only each second, or third, and so on, shown for longer
+                int step = (count + MaxFrames - 1) / MaxFrames;
+                var frames = new List<byte[]>();
+                var shown = new List<int>();
+                for (int i = 0; i < count; i += step)
+                {
+                    all.SelectActiveFrame(FrameDimension.Time, i);
+                    frames.Add(Picture.Cut(all, part, Side));
+                    shown.Add(times.Skip(i).Take(Math.Min(step, count - i)).Sum());
+                }
+                return Pack(frames, shown);
+            }
+        }
+
+        /// How long each frame shows, in hundredths of a second. Like in browsers, none and one mean ten.
+        static int[] Times(Image gif)
+        {
+            byte[] v = null;
+            try { v = gif.GetPropertyItem(0x5100).Value; } catch (ArgumentException) { }
+            return Enumerable.Range(0, gif.GetFrameCount(FrameDimension.Time)).Select(i =>
+            {
+                int t = v == null || v.Length < i * 4 + 4 ? 0 : BitConverter.ToInt32(v, i * 4);
+                return t < 2 ? 10 : Math.Min(t, 255);
+            }).ToArray();
+        }
+
+        /// Plain pixels of each frame become a file. If that is too large, each second frame is left out until it isn't.
+        public static byte[] Pack(List<byte[]> frames, List<int> times)
+        {
+            while (true)
+            {
+                byte[] b = PackAll(frames, times);
+                if (b.Length <= MaxSize) return b;
+                var t = times;
+                times = Enumerable.Range(0, (t.Count + 1) / 2).Select(i => t[2 * i] + (2 * i + 1 < t.Count ? t[2 * i + 1] : 0)).ToList();
+                frames = frames.Where((f, i) => i % 2 == 0).ToList();
+            }
+        }
+
+        static byte[] PackAll(List<byte[]> frames, List<int> times)
+        {
+            if (frames.Count == 1) return new byte[] { (byte)'P', (byte)'B', 1, 1 }.Concat(frames[0]).ToArray();
+            var number = new byte[32768];
+            byte[] colours = Choose(frames, number);
+            using (var m = new MemoryStream())
+            {
+                m.Write(new byte[] { (byte)'P', (byte)'B', 1, (byte)frames.Count }, 0, Head);
+                foreach (int t in times) m.WriteByte((byte)Math.Max(2, Math.Min(255, t)));
+                m.Write(colours, 0, colours.Length);
+                using (var z = new DeflateStream(m, CompressionMode.Compress, true))
+                {
+                    byte[] before = null;
+                    foreach (var f in frames)
+                    {
+                        byte[] now = new byte[Pixels], what = new byte[Pixels];
+                        for (int i = 0; i < Pixels; i++)
+                        {
+                            now[i] = number[Bin(f, i * 3)];
+                            what[i] = before != null && before[i] == now[i] ? (byte)Same : now[i];
+                        }
+                        z.Write(what, 0, Pixels);
+                        before = now;
+                    }
+                }
+                return m.ToArray();
+            }
+        }
+
+        /// Colours that are nearly the same go together: 32 steps for each of blue, green and red.
+        static int Bin(byte[] b, int i) { return b[i] >> 3 | (b[i + 1] >> 3) << 5 | (b[i + 2] >> 3) << 10; }
+
+        /// Some of those bins, which get one colour together.
+        class Box
+        {
+            public int From, Count, Channel; // which bins in the list, and which of blue, green and red differs most in them
+            public double Worth;             // how much is gained by splitting it
+        }
+
+        /// The 255 colours that fit all frames together best: the bins are split again and again where they differ most and
+        /// many pixels are ("median cut"). `number` gets each bin's colour.
+        static byte[] Choose(List<byte[]> frames, byte[] number)
+        {
+            var count = new long[32768];
+            var sum = new long[32768 * 3];
+            foreach (var f in frames)
+                for (int i = 0; i < Pixels * 3; i += 3)
+                {
+                    int k = Bin(f, i);
+                    count[k]++;
+                    for (int c = 0; c < 3; c++) sum[k * 3 + c] += f[i + c];
+                }
+            int[] bins = Enumerable.Range(0, count.Length).Where(k => count[k] > 0).ToArray();
+            var boxes = new List<Box> { Measure(new Box { Count = bins.Length }, bins, count) };
+            while (boxes.Count < Colours)
+            {
+                var b = boxes[0];
+                foreach (var x in boxes) if (x.Worth > b.Worth) b = x;
+                if (b.Worth <= 0) break; // every bin has its own
+                int shift = b.Channel * 5;
+                Array.Sort(bins, b.From, b.Count, Comparer<int>.Create((x, y) => { int d = (x >> shift & 31) - (y >> shift & 31); return d != 0 ? d : x - y; }));
+                long half = 0, so = 0;
+                for (int i = 0; i < b.Count; i++) half += count[bins[b.From + i]];
+                int cut = 0;
+                while (cut < b.Count - 1 && (so += count[bins[b.From + cut]]) * 2 <= half) cut++;
+                cut = Math.Max(1, cut);
+                boxes.Add(Measure(new Box { From = b.From + cut, Count = b.Count - cut }, bins, count));
+                b.Count = cut;
+                Measure(b, bins, count);
+            }
+            var colours = new byte[Colours * 3];
+            for (int n = 0; n < boxes.Count; n++)
+            {
+                long all = 0;
+                var mix = new long[3];
+                for (int i = 0; i < boxes[n].Count; i++)
+                {
+                    int k = bins[boxes[n].From + i];
+                    number[k] = (byte)n;
+                    all += count[k];
+                    for (int c = 0; c < 3; c++) mix[c] += sum[k * 3 + c];
+                }
+                for (int c = 0; c < 3; c++) colours[n * 3 + c] = (byte)(mix[c] / all);
+            }
+            return colours;
+        }
+
+        static Box Measure(Box b, int[] bins, long[] count)
+        {
+            int[] low = { 31, 31, 31 }, high = { 0, 0, 0 };
+            long all = 0;
+            for (int i = 0; i < b.Count; i++)
+            {
+                int k = bins[b.From + i];
+                all += count[k];
+                for (int c = 0; c < 3; c++) { int v = k >> c * 5 & 31; low[c] = Math.Min(low[c], v); high[c] = Math.Max(high[c], v); }
+            }
+            b.Channel = 0;
+            for (int c = 1; c < 3; c++) if (high[c] - low[c] > high[b.Channel] - low[b.Channel]) b.Channel = c;
+            b.Worth = (high[b.Channel] - low[b.Channel]) * Math.Sqrt(all); // the root: small things, like eyes, keep their colour too
+            return b;
+        }
+    }
+
     /// A picture that is ready to be drawn, at each size it was needed in.
     public class Portrait : IDisposable
     {
-        readonly Bitmap full;
+        const int Keep = 96; // up to that many pixels of the screen, what was drawn is kept
+        readonly Bitmap small;
+        readonly LargePicture large;
         readonly Dictionary<int, Bitmap> sizes = new Dictionary<int, Bitmap>();
+        static readonly System.Diagnostics.Stopwatch since = System.Diagnostics.Stopwatch.StartNew();
+        /// Windows asks for less motion: every picture stays at its beginning.
+        public static bool Calm;
+        /// The time all pictures that move go by, in thousandths of a second.
+        public static Func<long> Clock = () => since.ElapsedMilliseconds;
 
-        public Portrait(byte[] data) { full = Picture.ToBitmap(data); }
+        public Portrait(byte[] data) { small = Picture.ToBitmap(data); }
+        public Portrait(LargePicture picture) { large = picture; }
 
-        Bitmap At(int size)
+        int FrameAt(long time) { return large == null || Calm ? 0 : large.At(time); }
+
+        /// Whether it has to be drawn again.
+        public bool Moved(long then, long now) { return FrameAt(then) != FrameAt(now); }
+
+        Bitmap Draw(int size, int frame)
         {
-            Bitmap b;
-            if (!sizes.TryGetValue(size, out b)) sizes[size] = b = Picture.Draw(full, new RectangleF(0, 0, Picture.Side, Picture.Side), size, size);
-            return b;
+            if (small != null) return Picture.Draw(small, new RectangleF(0, 0, Picture.Side, Picture.Side), size, size);
+            using (var b = large.ToBitmap(frame)) return Picture.Draw(b, new RectangleF(0, 0, LargePicture.Side, LargePicture.Side), size, size);
         }
 
         /// Round, with a thin line around it, so a dark picture doesn't get lost on the black.
         public void Paint(Graphics g, RectangleF r)
         {
-            int size = Math.Max(1, (int)Math.Round(r.Width * Look.Scale)); // in pixels of the screen
-            using (var b = new TextureBrush(At(size), WrapMode.TileFlipXY))
+            int size = Math.Max(1, (int)Math.Round(r.Width * Look.Scale)), frame = FrameAt(Clock()), key = size * 256 + frame; // in pixels of the screen
+            Bitmap pic;
+            if (!sizes.TryGetValue(key, out pic))
             {
-                b.TranslateTransform(r.X, r.Y);
-                b.ScaleTransform(r.Width / size, r.Height / size);
-                g.FillEllipse(b, r);
+                pic = Draw(size, frame);
+                if (size <= Keep) sizes[key] = pic;
             }
+            try
+            {
+                using (var b = new TextureBrush(pic, WrapMode.TileFlipXY))
+                {
+                    b.TranslateTransform(r.X, r.Y);
+                    b.ScaleTransform(r.Width / size, r.Height / size);
+                    g.FillEllipse(b, r);
+                }
+            }
+            finally { if (size > Keep) pic.Dispose(); }
             using (var p = new Pen(Look.Stroke, 1)) g.DrawEllipse(p, r.X + .5f, r.Y + .5f, r.Width - 1, r.Height - 1);
         }
 
@@ -147,48 +462,60 @@ namespace PartySoundboard
         {
             foreach (var b in sizes.Values) b.Dispose();
             sizes.Clear();
-            full.Dispose();
+            if (small != null) small.Dispose();
         }
     }
 
     /// Where the pictures are kept: your own next to the settings, friends' in the folder "pictures".
     public class Album
     {
-        const int Most = 64;
-        readonly string own, folder;
+        const int Most = 64, MostLarge = 32;
+        readonly string own, ownLarge, folder;
         readonly Dictionary<string, Portrait> ready = new Dictionary<string, Portrait>();
         readonly HashSet<string> absent = new HashSet<string>(); // looked for already
 
         /// Your own picture; null, and "" as its hash, without one.
         public Portrait Mine { get; private set; }
         public string MyHash { get; private set; }
-        volatile byte[] mine;
+        volatile byte[] mine, mineLarge;
         public byte[] MyBytes { get { return mine; } }
+        /// The larger one; null without one. Pictures from before v2.7 don't have it.
+        public SoundRef MyLarge { get; private set; }
+        public byte[] MyLargeBytes { get { return mineLarge; } }
 
         public Album(string where)
         {
             MyHash = "";
             own = Path.Combine(where, "picture.bin");
+            ownLarge = Path.Combine(where, "picture-large.bin");
             folder = Path.Combine(where, "pictures");
-            try { if (File.Exists(own)) Take(File.ReadAllBytes(own)); } catch (Exception) { } // then there is none
+            byte[] large = null;
+            try { if (File.Exists(ownLarge)) large = File.ReadAllBytes(ownLarge); } catch (Exception) { } // then only the small one
+            try { if (File.Exists(own)) Take(File.ReadAllBytes(own), large); } catch (Exception) { } // then there is none
         }
 
-        void Take(byte[] b)
+        void Take(byte[] b, byte[] large)
         {
-            var now = b == null ? null : new Portrait(b);
+            if (b != null && b.Length != Picture.Size) throw new ArgumentException("not a picture");
+            var big = b == null ? null : LargePicture.Read(large);
+            var now = b == null ? null : big != null ? new Portrait(big) : new Portrait(b);
             if (Mine != null) Mine.Dispose();
             Mine = now;
             mine = b;
             MyHash = b == null ? "" : SoundFormat.Hash(b);
+            mineLarge = big == null ? null : large;
+            MyLarge = big == null ? null : Picture.LargeRef(SoundFormat.Hash(large), large.Length);
         }
 
-        /// Another picture for yourself, or none. False if it couldn't be saved.
-        public bool SetMine(byte[] b)
+        /// Another picture for yourself, small and large, or none. False if it couldn't be saved.
+        public bool SetMine(byte[] b, byte[] large = null)
         {
-            Take(b);
+            Take(b, large);
             try
             {
+                File.Delete(ownLarge); // first: never the large one of another picture
                 if (b == null) File.Delete(own); else Write(own, b);
+                if (mineLarge != null) Write(ownLarge, mineLarge);
                 return true;
             }
             catch (Exception) { return false; }
@@ -201,7 +528,7 @@ namespace PartySoundboard
             if (File.Exists(path)) File.Replace(part, path, null); else File.Move(part, path);
         }
 
-        string At(string hash) { return Path.Combine(folder, hash + ".bin"); }
+        string At(string hash, bool large) { return Path.Combine(folder, hash + (large ? ".big" : ".bin")); }
 
         /// A friend's picture, if it is here.
         public Portrait Find(string hash)
@@ -211,8 +538,13 @@ namespace PartySoundboard
             if (ready.TryGetValue(hash, out p)) return p;
             try
             {
-                byte[] b = File.Exists(At(hash)) ? File.ReadAllBytes(At(hash)) : null;
-                if (b != null && b.Length == Picture.Size && SoundFormat.Hash(b) == hash) return Keep(hash, b);
+                foreach (bool large in new[] { false, true })
+                {
+                    byte[] b = File.Exists(At(hash, large)) ? File.ReadAllBytes(At(hash, large)) : null;
+                    if (b == null || SoundFormat.Hash(b) != hash) continue;
+                    p = Ready(b, large);
+                    if (p != null) return Keep(hash, p);
+                }
             }
             catch (Exception) { }
             if (absent.Count > 1000) absent.Clear();
@@ -220,23 +552,33 @@ namespace PartySoundboard
             return null;
         }
 
-        Portrait Keep(string hash, byte[] b)
+        /// Null if it isn't one.
+        static Portrait Ready(byte[] b, bool large)
+        {
+            if (!large) return b.Length == Picture.Size ? new Portrait(b) : null;
+            var p = LargePicture.Read(b);
+            return p == null ? null : new Portrait(p);
+        }
+
+        Portrait Keep(string hash, Portrait p)
         {
             if (ready.Count >= Most) { foreach (var old in ready.Values) old.Dispose(); ready.Clear(); }
             absent.Remove(hash);
-            return ready[hash] = new Portrait(b);
+            return ready[hash] = p;
         }
 
         /// One that has just arrived. It shows even if it can't be saved.
-        public void Add(string hash, byte[] b)
+        public void Add(string hash, byte[] b, bool large = false)
         {
-            if (!SoundRef.IsHash(hash) || b == null || b.Length != Picture.Size || ready.ContainsKey(hash)) return;
-            Keep(hash, b);
+            if (!SoundRef.IsHash(hash) || b == null || ready.ContainsKey(hash)) return;
+            var p = Ready(b, large);
+            if (p == null) return;
+            Keep(hash, p);
             try
             {
                 Directory.CreateDirectory(folder);
-                Write(At(hash), b);
-                foreach (var f in new DirectoryInfo(folder).GetFiles("*.bin").OrderByDescending(x => x.LastWriteTimeUtc).Skip(Most)) f.Delete();
+                Write(At(hash, large), b);
+                foreach (var f in new DirectoryInfo(folder).GetFiles(large ? "*.big" : "*.bin").OrderByDescending(x => x.LastWriteTimeUtc).Skip(large ? MostLarge : Most)) f.Delete();
             }
             catch (Exception) { }
         }
@@ -265,9 +607,12 @@ namespace PartySoundboard
             who = name;
             face = picture;
             AccessibleName = picture == null ? "Choose a picture of yourself" : "Change your picture";
-            tip.SetToolTip(this, picture == null ? "Choose a picture" : "Change or remove your picture");
+            tip.SetToolTip(this, picture == null ? "Choose a picture or a GIF" : "Change or remove your picture");
             Invalidate();
         }
+
+        /// Draws it again if it moves and shows something else by now.
+        public void Step(long then, long now) { if (Visible && face != null && face.Moved(then, now)) Invalidate(); }
 
         protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); over = true; Invalidate(); }
         protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); over = false; Invalidate(); }
@@ -333,7 +678,7 @@ namespace PartySoundboard
             if (Moved != null) Moved();
         }
 
-        public byte[] Cut() { using (var b = Picture.Draw(photo, Part, Picture.Side, Picture.Side)) return Picture.OnlyCircle(Picture.ToBytes(b)); }
+        public byte[] Cut() { return Picture.Cut(photo, Part, Picture.Side); }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
@@ -396,16 +741,20 @@ namespace PartySoundboard
         readonly CropView view;
         readonly Slider zoom;
         readonly Bitmap photo;
+        readonly byte[] gif;
+        readonly RoundButton use;
         readonly string name;
         Portrait now;
-        public event Action<byte[]> Used;
+        /// The small picture, and the large one.
+        public event Action<byte[], byte[]> Used;
         public event Action Cancelled;
         public CropView View { get { return view; } }
 
-        /// The photo is thrown away with it.
-        public Cropper(Bitmap photo, string name, Rectangle where)
+        /// The photo is thrown away with it. `gif`: the file it is the beginning of, if it moves.
+        public Cropper(Bitmap photo, byte[] gif, string name, Rectangle where)
         {
             this.photo = photo;
+            this.gif = gif;
             this.name = name;
             Bounds = where;
             BackColor = Look.Bg;
@@ -415,7 +764,7 @@ namespace PartySoundboard
             view = new CropView(photo, 16, 16, side) { TabIndex = 0 };
             card.Controls.Add(view);
             card.Controls.Add(Look.Text("Your picture", x - 2, 16, 13.5f, Look.Head, true));
-            card.Controls.Add(Look.Para("Drag the photo, or use the arrow keys. Friends in your room get only what is in the circle.", x, 50, w, 40, 9.75f, Look.Dim));
+            card.Controls.Add(Look.Para(gif == null ? "Drag the photo, or use the arrow keys. Friends in your room get only what is in the circle." : "Drag the GIF, or use the arrow keys. Friends see what is in the circle, and it moves.", x, 50, w, 40, 9.75f, Look.Dim));
             card.Controls.Add(Look.Text("Zoom", x - 1, 112, 9.75f, Look.Fg, true));
             zoom = new Slider { Location = new Point(x - 10, 134), Size = new Size(w + 20, 32), Accent = Look.Acc, Line = Look.Down, AccessibleName = "Zoom", TabIndex = 1 };
             zoom.Changed += () => view.Zoom = 1 + 3 * zoom.Value / 100.0;
@@ -431,7 +780,7 @@ namespace PartySoundboard
                 Look.Draw(g, this.name, body, new Rectangle(x + 42, 212, w - 110, 48), Look.Fg, Look.OneLine);
                 Look.Face(g, this.name, true, new RectangleF(x + w - 46, 219, 34, 34), body, now);
             };
-            var use = Look.Btn("Use it", x, 340, 140, 36, true);
+            use = Look.Btn("Use it", x, 340, 140, 36, true);
             use.TabIndex = 2;
             use.Click += (s, e) => Use();
             card.Controls.Add(use);
@@ -450,7 +799,29 @@ namespace PartySoundboard
             now = new Portrait(view.Cut());
         }
 
-        public void Use() { if (Used != null) Used(view.Cut()); }
+        public void Use()
+        {
+            if (!use.Enabled) return;
+            byte[] small = view.Cut(), large = gif == null ? LargePicture.Still(photo, view.Part) : null;
+            if (gif == null) { if (Used != null) Used(small, large); return; }
+            // every frame of it is cut: that can take a few seconds
+            use.Enabled = view.Enabled = zoom.Enabled = false;
+            use.Text = "One moment…";
+            var part = view.Part;
+            int wide = photo.Width;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try { large = LargePicture.FromGif(gif, part, wide); } catch (Exception) { }
+                try { BeginInvoke((Action)(() => Done(small, large, part))); } catch (InvalidOperationException) { } // closed meanwhile
+            });
+        }
+
+        void Done(byte[] small, byte[] large, RectangleF part)
+        {
+            if (IsDisposed || Parent == null || Used == null) return; // cancelled, or another page was opened
+            Used(small, large ?? LargePicture.Still(photo, part)); // what can't be read any further stands still
+        }
+
         public void Cancel() { if (Cancelled != null) Cancelled(); }
 
         protected override bool ProcessCmdKey(ref Message m, Keys k)
