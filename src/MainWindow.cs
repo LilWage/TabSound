@@ -1401,10 +1401,14 @@ namespace PartySoundboard
             });
         }
 
+        EventWaitHandle secondStart;
+        volatile bool leaving;
+
         /// Opening PartySoundboard again while it runs brings this window up.
         public void ListenForSecondStart(EventWaitHandle again)
         {
-            var t = new Thread(() => { while (true) { again.WaitOne(); Ui(ShowUp); } });
+            secondStart = again;
+            var t = new Thread(() => { using (again) while (again.WaitOne() && !leaving) Ui(ShowUp); });
             t.IsBackground = true;
             t.Start();
         }
@@ -2002,6 +2006,10 @@ namespace PartySoundboard
             tray.Visible = false;
             tray.Dispose();
             Hide();
+            // whoever opens it again from here on gets a new one, as soon as this one is gone
+            leaving = true;
+            if (secondStart != null) secondStart.Set();
+            secondStart = null;
             sounds.StopRecording();
             uiTimer.Stop();
             frames.Stop();
@@ -2024,6 +2032,32 @@ namespace PartySoundboard
         [DllImport("user32.dll")]
         static extern bool AllowSetForegroundWindow(int process);
 
+        /// There is another one already. True if it was just closing and is gone now, so that this one can start; false if it shows
+        /// its window instead; null if it does neither. `one`: what only one of them can have; `show`: what the other one listens to.
+        public static bool? OnlyOne(Mutex one, string show, int waitMs)
+        {
+            var since = Stopwatch.StartNew();
+            bool told = false;
+            do
+            {
+                EventWaitHandle other;
+                bool there;
+                try { there = EventWaitHandle.TryOpenExisting(show, out other); }
+                catch (UnauthorizedAccessException) { return null; }
+                if (there)
+                    using (other)
+                    {
+                        if (told) return false; // it was told, and still listens: it isn't closing
+                        other.Set();
+                    }
+                told = there;
+                try { if (one.WaitOne(there ? 300 : 100)) return true; }
+                catch (AbandonedMutexException) { return true; } // it ended without giving it back
+            }
+            while (since.ElapsedMilliseconds < waitMs);
+            return null;
+        }
+
         [STAThread]
         static void Main(string[] args)
         {
@@ -2037,14 +2071,16 @@ namespace PartySoundboard
             bool first;
             // still the old name: TabSound and PartySoundboard must not run side by side and play everything twice
             string name = "TabSound.One." + (Environment.UserName + Environment.GetEnvironmentVariable("PARTYSOUNDBOARD_DATA")).GetHashCode();
-            using (new Mutex(true, name, out first))
+            using (var one = new Mutex(true, name, out first))
             {
                 if (!first && !args.Contains("--allow-second"))
                 {
                     // show the one that runs, also if it sits in the tray
-                    try { AllowSetForegroundWindow(-1); using (var other = EventWaitHandle.OpenExisting(name + ".show")) other.Set(); }
-                    catch { MessageBox.Show("PartySoundboard is already running. Look for its icon in the tray, next to the clock.", "PartySoundboard"); }
-                    return;
+                    AllowSetForegroundWindow(-1);
+                    bool? alone = OnlyOne(one, name + ".show", 10000);
+                    if (alone == null) MessageBox.Show("PartySoundboard is already running. Look for its icon in the tray, next to the clock.", "PartySoundboard");
+                    if (alone != true) return;
+                    first = true;
                 }
                 if (first && Updater.TakeNewName(Application.ExecutablePath, args)) return;
                 Application.EnableVisualStyles();

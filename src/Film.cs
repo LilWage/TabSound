@@ -712,7 +712,9 @@ namespace PartySoundboard
             if (e.Button != MouseButtons.Left) return;
             Focus();
             int w = Math.Max(1, Look.Units(Width));
-            float x = e.X / Look.Scale, a = X(from, w), b = X(to, w), inside = Math.Min(6, (b - a) / 4);
+            float x = e.X / Look.Scale, a = X(from, w), b = X(to, w);
+            // of a long video the piece is only a pixel or two wide: the middle still has room for the mouse, and the grips lie further out
+            float inside = Math.Min(6, (b - a - 12) / 2);
             double t = Time(e.X);
             drag = x >= a - Grip - 5 && x < a + inside ? 1 : x > b - inside && x <= b + Grip + 5 ? 2 : 3;
             if (drag == 3 && (x < a || x > b)) MoveTo(t - (to - from) / 2);

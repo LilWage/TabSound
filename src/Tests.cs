@@ -225,7 +225,14 @@ namespace PartySoundboard
                 IntPtr w = IntPtr.Zero;
                 Ok("opens", Wait(() => { w = FindWindowW(null, "PartySoundboard"); return w != IntPtr.Zero && IsWindowVisible(w); }, 8000));
                 PostMessageW(w, 0x112, (IntPtr)0xF060, IntPtr.Zero); // the X
-                if (!tray) { Ok("not ticked: the X ends it", a.WaitForExit(6000) && a.ExitCode == 0); if (!a.HasExited) a.Kill(); continue; }
+                if (!tray)
+                {
+                    var next = System.Diagnostics.Process.Start(exe, "--local"); // at once
+                    Ok("not ticked: the X ends it", a.WaitForExit(6000) && a.ExitCode == 0); if (!a.HasExited) a.Kill();
+                    Ok("opened again at once: a new one comes", Wait(() => { w = FindWindowW(null, "PartySoundboard"); return w != IntPtr.Zero && IsWindowVisible(w); }, 12000) && !next.HasExited);
+                    PostMessageW(w, 0x112, (IntPtr)0xF060, IntPtr.Zero); Ok("and closes", next.WaitForExit(6000)); if (!next.HasExited) next.Kill();
+                    continue;
+                }
                 Ok("ticked: the X hides it", Wait(() => !IsWindowVisible(w), 4000) && !a.WaitForExit(1500));
                 Ok("remembers it told about the tray", File.ReadAllText(ini).Contains("tray=told"));
                 for (int i = 0; i < 3; i++)
@@ -294,7 +301,7 @@ namespace PartySoundboard
             Ok("rubbish", r.Open(new byte[3]) == null && r.Open(new byte[64]) == null && r.Open(null) == null);
             Ok("topic hides code", !r.Topic.ToUpper().Contains(codes[0].Replace("-", "")));
 
-            RecordChecks(); WindowChecks();
+            RecordChecks(); WindowChecks(); AgainChecks();
             // address lookup
             byte[] tx = Enumerable.Range(1, 12).Select(i => (byte)i).ToArray();
             byte[] resp = new byte[32]; resp[0] = 1; resp[1] = 1; resp[3] = 12; resp[4] = 0x21; resp[5] = 0x12; resp[6] = 0xA4; resp[7] = 0x42; Buffer.BlockCopy(tx, 0, resp, 8, 12);

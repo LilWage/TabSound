@@ -514,6 +514,12 @@ namespace PartySoundboard
                 s.Begin(10); Ok("part: the end comes along " + now(), now() == "10-30"); s.MoveTo(-5); Ok("part: not before the beginning " + now(), now() == "0-20"); changed = 0; s.MoveTo(-9); Ok("part: nothing changed", changed == 0); s.MoveTo(99); Ok("part: nor past the end " + now(), now() == "40-60"); s.Begin(99); Ok("part: at least half a second " + now(), now() == "59.5-60" && s.Says == "0:59.5 to 1:00.0, 0.5 s");
                 s.End(0); s.MoveTo(0); s.End(5); Ok("part: shorter again " + now(), now() == "0-5");
             }
+            // half an hour: ten seconds are less than two pixels, and still can be moved with the mouse
+            using (var box = new Form { ClientSize = new Size(Look.Px(400), Look.Px(60)) }) using (var s = new PartSlider(1800, 10) { Size = new Size(Look.Px(328), Look.Px(32)) })
+            {
+                box.Controls.Add(s); box.Show(); Action<int, int> pull = (a, b) => { Mouse(s, 0x201, true, Look.Px(a), Look.Px(16)); Mouse(s, 0x200, true, Look.Px(b), Look.Px(16)); Mouse(s, 0x202, false, Look.Px(b), Look.Px(16)); }; Func<double, double, bool> at = (a, b) => Math.Abs(s.From - a) < 13 && Math.Abs(s.To - s.From - b) < .01;
+                pull(15, 65); Ok("part: a small piece is moved: " + s.Says, at(300, 10)); pull(60, 110); Ok("part: also from right next to it: " + s.Says, at(571, 10)); pull(200, 150); Ok("part: and from far away: " + s.Says, at(811, 10)); s.MoveTo(900); pull(155, 145); Ok("part: its grip still makes it longer: " + s.Says, at(840, 20)); box.Close();
+            }
             using (var s = new PartSlider(2.75, 20)) { Ok("part: all of a short one", s.From == 0 && s.To == 2.75 && s.Says == "0:00.0 to 0:02.8, 2.8 s"); s.Begin(1); s.MoveTo(9); Ok("part: up to its very end " + s.From + "-" + s.To, Math.Abs(s.To - 2.75) < 1e-9 && Math.Abs(s.From - 1) < 1e-9); } Ok("clock", FilmFile.Clock(63.5) == "1:03.5" && FilmFile.Clock(59.96) == "1:00.0");
             if (first != null) first.Dispose();
         }
@@ -1286,6 +1292,32 @@ namespace PartySoundboard
             }
         }
 
+        /// Closes a window in a room while the relay doesn't answer: the goodbye takes its time, but nobody sees that.
+        static void CloseSlowly(MainForm f)
+        {
+            var silent = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0); silent.Start(); string name = "PartySoundboard.Check." + Guid.NewGuid().ToString("N"); EventWaitHandle x; f.ListenForSecondStart(new EventWaitHandle(false, EventResetMode.AutoReset, name));
+            var h = f.Handle; bool there = EventWaitHandle.TryOpenExisting(name, out x), shown = IsWindowVisible(h), hidden = false, given = false; if (there) x.Dispose(); f.Network.RelayBase = "http://127.0.0.1:" + ((IPEndPoint)silent.LocalEndpoint).Port;
+            var watch = new Thread(() => { Thread.Sleep(700); hidden = !IsWindowVisible(h); EventWaitHandle y; given = !EventWaitHandle.TryOpenExisting(name, out y); if (!given) y.Dispose(); });
+            var took = System.Diagnostics.Stopwatch.StartNew(); watch.Start(); f.Close(); long ms = took.ElapsedMilliseconds; watch.Join(); silent.Stop(); MemoryRelay.Unsubscribe(f.Network);
+            Ok("closing: the goodbye takes " + ms + " ms", shown && there && ms > 1200 && ms < 5000); Ok("closing: the window is gone before that", hidden); Ok("closing: opening it again gets a new one", given);
+        }
+
+        /// Opening it again: the first one comes up, or if that is just closing, a new one starts afterwards.
+        static void AgainChecks()
+        {
+            Func<string, int, bool?> start = (name, ms) => { bool? result = null; var t = new Thread(() => { bool first; using (var one = new Mutex(true, name, out first)) result = first ? true : Program.OnlyOne(one, name + ".show", ms); }); t.Start(); t.Join(); return result; };
+            string a = "PartySoundboard.Check." + Guid.NewGuid().ToString("N"), b = a + "b"; bool mine;
+            using (var held = new Mutex(true, a, out mine))
+            {
+                Ok("again: it doesn't listen", mine && start(a, 700) == null);
+                using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, a + ".show")) Ok("again: the first one comes up", start(a, 10000) == false && show.WaitOne(0) && !show.WaitOne(0));
+                held.ReleaseMutex();
+            }
+            // one that is closing: hears it, stops listening, and is gone a second later
+            var ready = new ManualResetEvent(false); var closing = new Thread(() => { bool first; using (new Mutex(true, b, out first)) { using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, b + ".show")) { ready.Set(); show.WaitOne(5000); } Thread.Sleep(1000); } });
+            closing.Start(); ready.WaitOne(); var took = System.Diagnostics.Stopwatch.StartNew(); bool? alone = start(b, 10000); Ok("again: waits for one that is closing: " + took.ElapsedMilliseconds + " ms", alone == true && took.ElapsedMilliseconds > 800 && took.ElapsedMilliseconds < 5000); closing.Join(); Ok("again: nobody is there", start(b, 100) == true);
+        }
+
         /// The window in a room with three friends, without sounds: also where there is no sound card.
         static void WindowChecks()
         {
@@ -1328,7 +1360,7 @@ namespace PartySoundboard
                 // Windows wants to shut down, and another program says no
                 FormClosingEventHandler no2 = (s, e) => e.Cancel = true; f.FormClosing += no2; f.Close(); PumpFor(100); Ok("a cancelled shutdown changes nothing", !f.IsDisposed && f.Visible && f.Network.Room != null && f.Network.Friends().Count == 3); f.FormClosing -= no2;
                 int heard = friends[0].Box.Count; PumpFor(450); f.Press(Combo.Tab); p1++; Ok("friends still hear it", PumpUntil(() => friends[0].Box.Count == heard + 1, 5000)); PumpFor(500);
-                f.Close(); PumpFor(50); Ok("closed", f.IsDisposed);
+                CloseSlowly(f); PumpFor(50); Ok("closed", f.IsDisposed);
             }
             catch (Exception ex) { Ok("the window went through: " + ex, false); }
             finally { Recorder.Pretend = false; foreach (var g in friends) g.Net.Dispose(); Environment.SetEnvironmentVariable("PARTYSOUNDBOARD_DATA", null); }
