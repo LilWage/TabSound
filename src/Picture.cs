@@ -170,7 +170,7 @@ namespace PartySoundboard
         public const int Side = 192, MaxFrames = 255, MaxSize = 10 * 1024 * 1024; // (all frames fit into that)
         const int Head = 4, Pixels = Side * Side, Colours = 255, Same = 255;
         public const int StillSize = Head + Pixels * 3;
-        const int MaxTime = 2000; // hundredths of a second: longer GIFs start again after that
+        public const double MaxTime = 20; // seconds
         byte[] file;              // one frame: the pixels are in there; more: only what comes before them
         byte[][] frames;          // more: the numbers of the colours; which ones begins at `list` in the file
         int list;
@@ -259,8 +259,9 @@ namespace PartySoundboard
             return i.RawFormat.Guid == ImageFormat.Gif.Guid && i.GetFrameCount(FrameDimension.Time) > 1;
         }
 
-        /// The person's own GIF. `part` is meant for its beginning when that is `wide` pixels wide.
-        public static byte[] FromGif(byte[] gif, RectangleF part, int wide)
+        /// The person's own GIF, from one time to another in seconds. `part` is meant for its beginning when that is `wide`
+        /// pixels wide.
+        public static byte[] FromGif(byte[] gif, RectangleF part, int wide, double from = 0, double to = MaxTime)
         {
             using (var m = new MemoryStream(gif))
             using (var all = Image.FromStream(m, false, false))
@@ -268,24 +269,33 @@ namespace PartySoundboard
                 float k = all.Width / (float)wide;
                 part = new RectangleF(part.X * k, part.Y * k, part.Width * k, part.Height * k);
                 int[] times = Times(all);
-                int count = 0;
-                for (int sum = 0; count < times.Length && sum < MaxTime; count++) sum += times[count];
+                // which frames show in that time, and for how much of it
+                int a = (int)Math.Round(from * 100), b = (int)Math.Round(to * 100), first = 0, count = 0;
+                for (int i = 0, sum = 0; i < times.Length && sum < b; i++)
+                {
+                    int start = sum;
+                    sum += times[i];
+                    if (sum <= a) { first = i + 1; continue; }
+                    times[i] = Math.Min(sum, b) - Math.Max(start, a);
+                    count++;
+                }
+                if (count == 0) { first = times.Length - 1; count = 1; }
                 // too many frames: only each second, or third, and so on, shown for longer
                 int step = (count + MaxFrames - 1) / MaxFrames;
                 var frames = new List<byte[]>();
                 var shown = new List<int>();
                 for (int i = 0; i < count; i += step)
                 {
-                    all.SelectActiveFrame(FrameDimension.Time, i);
+                    all.SelectActiveFrame(FrameDimension.Time, first + i);
                     frames.Add(Picture.Cut(all, part, Side));
-                    shown.Add(times.Skip(i).Take(Math.Min(step, count - i)).Sum());
+                    shown.Add(times.Skip(first + i).Take(Math.Min(step, count - i)).Sum());
                 }
                 return Pack(frames, shown);
             }
         }
 
         /// How long each frame shows, in hundredths of a second. Like in browsers, none and one mean ten.
-        static int[] Times(Image gif)
+        internal static int[] Times(Image gif)
         {
             byte[] v = null;
             try { v = gif.GetPropertyItem(0x5100).Value; } catch (ArgumentException) { }
@@ -297,11 +307,12 @@ namespace PartySoundboard
         }
 
         /// Plain pixels of each frame become a file. If that is too large, each second frame is left out until it isn't.
-        public static byte[] Pack(List<byte[]> frames, List<int> times)
+        /// `noise`: a pixel that is off by no more than that keeps the colour it had in the frame before, which packs better.
+        public static byte[] Pack(List<byte[]> frames, List<int> times, int noise = 0)
         {
             while (true)
             {
-                byte[] b = PackAll(frames, times);
+                byte[] b = PackAll(frames, times, noise);
                 if (b.Length <= MaxSize) return b;
                 var t = times;
                 times = Enumerable.Range(0, (t.Count + 1) / 2).Select(i => t[2 * i] + (2 * i + 1 < t.Count ? t[2 * i + 1] : 0)).ToList();
@@ -309,7 +320,12 @@ namespace PartySoundboard
             }
         }
 
-        static byte[] PackAll(List<byte[]> frames, List<int> times)
+        static bool Near(byte[] f, int i, byte[] colours, int c, int noise)
+        {
+            return Math.Abs(f[i] - colours[c]) <= noise && Math.Abs(f[i + 1] - colours[c + 1]) <= noise && Math.Abs(f[i + 2] - colours[c + 2]) <= noise;
+        }
+
+        static byte[] PackAll(List<byte[]> frames, List<int> times, int noise)
         {
             if (frames.Count == 1) return new byte[] { (byte)'P', (byte)'B', 1, 1 }.Concat(frames[0]).ToArray();
             var number = new byte[32768];
@@ -327,7 +343,7 @@ namespace PartySoundboard
                         byte[] now = new byte[Pixels], what = new byte[Pixels];
                         for (int i = 0; i < Pixels; i++)
                         {
-                            now[i] = number[Bin(f, i * 3)];
+                            now[i] = noise > 0 && before != null && Near(f, i * 3, colours, before[i] * 3, noise) ? before[i] : number[Bin(f, i * 3)];
                             what[i] = before != null && before[i] == now[i] ? (byte)Same : now[i];
                         }
                         z.Write(what, 0, Pixels);
@@ -622,7 +638,7 @@ namespace PartySoundboard
             who = name;
             face = picture;
             AccessibleName = picture == null ? "Choose a picture of yourself" : "Change your picture";
-            tip.SetToolTip(this, picture == null ? "Choose a picture or a GIF" : "Change or remove your picture");
+            tip.SetToolTip(this, picture == null ? "Choose a picture, GIF or video" : "Change or remove your picture");
             Invalidate();
         }
 
@@ -655,7 +671,22 @@ namespace PartySoundboard
     /// The photo with a round window in it: what is inside becomes the picture. It is moved with the mouse or the arrow keys.
     public class CropView : Control
     {
-        readonly Bitmap photo;
+        Bitmap photo;
+        /// Another frame of the same GIF or video takes its place, and the one before is thrown away.
+        public Bitmap Photo
+        {
+            get { return photo; }
+            set
+            {
+                if (value == photo) return;
+                photo.Dispose();
+                photo = value;
+                Playing = true;
+                Invalidate();
+            }
+        }
+        /// It is drawn many times a second.
+        public bool Playing;
         double zoom = 1, cx, cy; // the middle of the round window, in the photo
         bool drag;
         Point last;
@@ -735,7 +766,7 @@ namespace PartySoundboard
             int W, H;
             var g = Look.Start(e, this, out W, out H);
             g.Clear(BackColor);
-            g.InterpolationMode = drag ? InterpolationMode.Bilinear : InterpolationMode.HighQualityBilinear;
+            g.InterpolationMode = drag || Playing ? InterpolationMode.Bilinear : InterpolationMode.HighQualityBilinear;
             g.DrawImage(photo, new RectangleF(0, 0, W, H), Part, GraphicsUnit.Pixel);
             var r = new RectangleF(1, 1, W - 2, H - 2);
             using (var around = new GraphicsPath())
@@ -755,89 +786,153 @@ namespace PartySoundboard
         static readonly Font body = Look.Body(9.75f);
         readonly CropView view;
         readonly Slider zoom;
-        readonly Bitmap photo;
-        readonly byte[] gif;
+        readonly PartSlider when; // null for a photo, and for what is over in a moment
+        readonly FilmFile film;   // null for a photo
+        readonly Card card;
+        readonly Rectangle room;  // where one sees how it will look in the room
         readonly RoundButton use;
         readonly string name;
+        Player player;
         Portrait now;
         bool busy;
+        volatile bool gone;
         /// The small picture, and the large one.
         public event Action<byte[], byte[]> Used;
         public event Action Cancelled;
         public CropView View { get { return view; } }
+        public PartSlider When { get { return when; } }
 
-        /// The photo is thrown away with it. `gif`: the file it is the beginning of, if it moves.
-        public Cropper(Bitmap photo, byte[] gif, string name, Rectangle where)
+        /// The photo is thrown away with it. `film`: the GIF or the video it is the beginning of.
+        public Cropper(Bitmap photo, FilmFile film, string name, Rectangle where)
         {
-            this.photo = photo;
-            this.gif = gif;
+            this.film = film;
             this.name = name;
             Bounds = where;
             BackColor = Look.Bg;
             AccessibleName = "Your picture";
             const int side = 360, x = 16 + side + 28, w = 300;
-            var card = new Card(16, 60, Width - 32, side + 32, "") { AccessibleName = "Your picture" };
+            card = new Card(16, 60, Width - 32, side + 32, "") { AccessibleName = "Your picture" };
             view = new CropView(photo, 16, 16, side) { TabIndex = 0 };
             card.Controls.Add(view);
             card.Controls.Add(Look.Text("Your picture", x - 2, 16, 13.5f, Look.Head, true));
-            card.Controls.Add(Look.Para(gif == null ? "Drag the photo, or use the arrow keys. Friends in your room get only what is in the circle." : "Drag the GIF, or use the arrow keys. It moves for friends who are connected directly.", x, 50, w, 40, 9.75f, Look.Dim));
+            card.Controls.Add(Look.Para(film == null ? "Drag the photo, or use the arrow keys. Friends in your room get only what is in the circle."
+                : film.Gif != null ? "Drag the GIF, or use the arrow keys. It moves for friends who are connected directly."
+                : "Drag the video to place it. It plays without sound for friends who are connected directly.", x, 50, w, 40, 9.75f, Look.Dim));
             card.Controls.Add(Look.Text("Zoom", x - 1, 112, 9.75f, Look.Fg, true));
             zoom = new Slider { Location = new Point(x - 10, 134), Size = new Size(w + 20, 32), Accent = Look.Acc, Line = Look.Down, AccessibleName = "Zoom", TabIndex = 1 };
             zoom.Changed += () => view.Zoom = 1 + 3 * zoom.Value / 100.0;
             view.Wheel += n => zoom.Value += 5 * n;
             card.Controls.Add(zoom);
-            card.Controls.Add(Look.Text("In the room", x - 1, 186, 9.75f, Look.Fg, true));
+            int low = 186;
+            if (film != null && film.Seconds >= 1)
+            {
+                card.Controls.Add(Look.Text("Part", x - 1, 182, 9.75f, Look.Fg, true));
+                // a video begins with ten seconds: that is quicker for friends to get, and smoother than twenty
+                when = new PartSlider(film.Seconds, film.Gif != null ? PartSlider.Most : 10) { Location = new Point(x - 14, 204), Size = new Size(w + 28, 32), AccessibleName = "Part", TabIndex = 2,
+                    AccessibleDescription = "The arrow keys move it, with Shift its end and with Ctrl its beginning. At most 20 seconds." };
+                var says = Look.Line(x + 48, 182, w - 48, 20, 9.75f, Look.Dim);
+                says.Text = when.Says;
+                when.Changed += () => { says.Text = when.Says; if (player != null) player.Play(when.From, when.To); };
+                card.Controls.Add(says);
+                card.Controls.Add(when);
+                low = 250;
+            }
+            room = new Rectangle(x, low + 26, w, 48);
+            card.Controls.Add(Look.Text("In the room", x - 1, low, 9.75f, Look.Fg, true));
             card.Paint += (s, e) =>
             {
                 // as in the list of people, and larger
                 var g = e.Graphics;
-                Look.Fill(g, Look.Bg, new RectangleF(x, 212, w, 48), Look.Radius);
-                Look.Face(g, this.name, true, new RectangleF(x + 12, 225, 22, 22), body, now);
-                Look.Draw(g, this.name, body, new Rectangle(x + 42, 212, w - 110, 48), Look.Fg, Look.OneLine);
-                Look.Face(g, this.name, true, new RectangleF(x + w - 46, 219, 34, 34), body, now);
+                Look.Fill(g, Look.Bg, room, Look.Radius);
+                Look.Face(g, this.name, true, new RectangleF(x + 12, room.Y + 13, 22, 22), body, now);
+                Look.Draw(g, this.name, body, new Rectangle(x + 42, room.Y, w - 110, 48), Look.Fg, Look.OneLine);
+                Look.Face(g, this.name, true, new RectangleF(x + w - 46, room.Y + 7, 34, 34), body, now);
             };
             use = Look.Btn("Use it", x, 340, 140, 36, true);
-            use.TabIndex = 2;
+            use.TabIndex = 3;
             use.Click += (s, e) => Use();
             card.Controls.Add(use);
             var no = Look.Btn("Cancel", x + 150, 340, 110, 36, false);
-            no.TabIndex = 3;
+            no.TabIndex = 4;
             no.Click += (s, e) => Cancel();
             card.Controls.Add(no);
             Controls.Add(card);
-            view.Moved += () => { Preview(); card.Invalidate(Look.Px(new Rectangle(x, 212, w, 48))); };
-            Preview();
+            view.Moved += () => { Preview(view.Cut()); if (player != null) player.Part = view.Part; };
+            Preview(view.Cut());
+            if (film == null) return;
+            player = new Player(film, 0, when == null ? film.Seconds : when.To, view.Part);
+            player.Ready += () => { try { BeginInvoke((Action)Step); } catch (InvalidOperationException) { } }; // closed meanwhile
         }
 
-        void Preview()
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            if (player != null && !playing) { playing = true; player.Start(); }
+        }
+
+        bool playing;
+        /// While another window is in front, the PC belongs to that one.
+        public bool Paused { get { return player != null && player.Paused; } set { if (player != null) player.Paused = value; } }
+
+        /// The next frame is here.
+        void Step()
+        {
+            var f = player == null ? null : player.Take();
+            if (f == null) return;
+            if (gone || busy) { f.Picture.Dispose(); return; }
+            var took = System.Diagnostics.Stopwatch.StartNew();
+            view.Photo = f.Picture;
+            if (when != null) when.At = f.At;
+            Preview(f.Part == view.Part ? f.Small : view.Cut());
+            card.Update(); // draws it now, with everything in it
+            view.Update();
+            if (when != null) when.Update();
+            player.Took = took.Elapsed.TotalSeconds;
+        }
+
+        void Preview(byte[] small)
         {
             if (now != null) now.Dispose();
-            now = new Portrait(view.Cut());
+            now = new Portrait(small);
+            card.Invalidate(Look.Px(room));
         }
 
         public void Use()
         {
             if (busy) return;
-            byte[] small = view.Cut(), large = gif == null ? LargePicture.Still(photo, view.Part) : null;
-            if (gif == null) { if (Used != null) Used(small, large); return; }
-            // every frame of it is cut: that can take a few seconds
+            if (film == null) { if (Used != null) Used(view.Cut(), LargePicture.Still(view.Photo, view.Part)); return; }
+            // every frame of it is cut: that can take a few seconds, or longer for a large video
             busy = true;
-            if (view.Focused || zoom.Focused) use.Focus(); // not on to Cancel, where another Enter would end it
+            player.Dispose();
+            if (view.Focused || zoom.Focused || (when != null && when.Focused)) use.Focus(); // not on to Cancel, where another Enter would end it
             view.Enabled = zoom.Enabled = false;
+            if (when != null) when.Enabled = false;
             use.Text = "One moment…";
             var part = view.Part;
-            int wide = photo.Width;
-            ThreadPool.QueueUserWorkItem(_ =>
+            double from = when == null ? 0 : when.From, to = when == null ? film.Seconds : when.To;
+            Action<Action> here = what => { try { BeginInvoke(what); } catch (InvalidOperationException) { } }; // closed meanwhile
+            FilmFile.Apart(() =>
             {
-                try { large = LargePicture.FromGif(gif, part, wide); } catch (Exception) { }
-                try { BeginInvoke((Action)(() => Done(small, large, part))); } catch (InvalidOperationException) { } // closed meanwhile
+                byte[] small = null, large = null;
+                int said = 0;
+                try
+                {
+                    large = film.Make(part, from, to, n =>
+                    {
+                        if (n < said + 5) return;
+                        said = n;
+                        here(() => { if (!gone) use.Text = "Cutting… " + n + "%"; });
+                    }, () => gone, out small);
+                }
+                catch (Exception) { }
+                here(() => Done(small, large, part));
             });
         }
 
         void Done(byte[] small, byte[] large, RectangleF part)
         {
-            if (IsDisposed || Parent == null || Used == null) return; // cancelled, or another page was opened
-            Used(small, large ?? LargePicture.Still(photo, part)); // what can't be read any further stands still
+            if (gone || Parent == null || Used == null) return; // cancelled, or another page was opened
+            Used(small ?? view.Cut(), large ?? LargePicture.Still(view.Photo, part)); // what can't be read any further stands still
         }
 
         public void Cancel() { if (Cancelled != null) Cancelled(); }
@@ -851,10 +946,12 @@ namespace PartySoundboard
 
         protected override void Dispose(bool disposing)
         {
+            gone = true;
             base.Dispose(disposing);
             if (!disposing) return;
+            if (player != null) player.Dispose();
             if (now != null) now.Dispose();
-            photo.Dispose();
+            view.Photo.Dispose();
         }
     }
 }

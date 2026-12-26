@@ -80,7 +80,7 @@ namespace PartySoundboard
         }
     }
 
-    public static class Converter
+    public static partial class Converter
     {
         public const int MaxSeconds = 600; // what is worth decoding at all
         public const int WavUpTo = 500 * 1024; // longer ones become mp3
@@ -254,12 +254,16 @@ namespace PartySoundboard
         static void Check(int hr) { if (hr < 0) throw new COMException("Media Foundation", hr); }
         static void Free(object o) { if (o != null) Marshal.ReleaseComObject(o); }
 
+        static readonly object starting = new object();
         static bool started;
         static void Start()
         {
-            if (started) return;
-            Check(MFStartup(0x00020070, 1));
-            started = true;
+            lock (starting)
+            {
+                if (started) return;
+                Check(MFStartup(0x00020070, 1));
+                started = true;
+            }
         }
 
         static IMFMediaType Type(Guid sub, int channels, int rate, int bytes, int align)
@@ -439,7 +443,12 @@ namespace PartySoundboard
         {
             void a1(); void a2(); void a3(); void a4();
             [PreserveSig] int GetUINT32(ref Guid key, out int v);
-            void a6(); void a7(); void a8(); void a9(); void a10(); void a11(); void a12(); void a13(); void a14(); void a15(); void a16(); void a17(); void a18();
+            [PreserveSig] int GetUINT64(ref Guid key, out long v);
+            void a7();
+            [PreserveSig] int GetGUID(ref Guid key, out Guid v);
+            void a9(); void a10(); void a11(); void a12();
+            [PreserveSig] int GetBlob(ref Guid key, [Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 2)] byte[] b, int size, out int got);
+            void a14(); void a15(); void a16(); void a17(); void a18();
             [PreserveSig] int SetUINT32(ref Guid key, int v);
             void a20(); void a21();
             [PreserveSig] int SetGUID(ref Guid key, ref Guid v);
@@ -473,11 +482,13 @@ namespace PartySoundboard
         {
             void GetStreamSelection();
             [PreserveSig] int SetStreamSelection(int stream, [MarshalAs(UnmanagedType.Bool)] bool on);
-            void GetNativeMediaType();
+            [PreserveSig] int GetNativeMediaType(int stream, int index, out IMFMediaType t);
             [PreserveSig] int GetCurrentMediaType(int stream, out IMFMediaType t);
             [PreserveSig] int SetCurrentMediaType(int stream, IntPtr reserved, IMFMediaType t);
-            void SetCurrentPosition();
+            [PreserveSig] int SetCurrentPosition(ref Guid format, ref Variant position);
             [PreserveSig] int ReadSample(int stream, int control, out int actual, out int flags, out long time, out IMFSample s);
+            void Flush(); void GetServiceForStream();
+            [PreserveSig] int GetPresentationAttribute(int stream, ref Guid key, out Variant v);
         }
 
         [ComImport, Guid("3137f1cd-fe5e-4805-a5d8-fb477448cb3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
