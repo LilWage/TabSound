@@ -514,6 +514,12 @@ namespace PartySoundboard
                 s.Begin(10); Ok("part: the end comes along " + now(), now() == "10-30"); s.MoveTo(-5); Ok("part: not before the beginning " + now(), now() == "0-20"); changed = 0; s.MoveTo(-9); Ok("part: nothing changed", changed == 0); s.MoveTo(99); Ok("part: nor past the end " + now(), now() == "40-60"); s.Begin(99); Ok("part: at least half a second " + now(), now() == "59.5-60" && s.Says == "0:59.5 to 1:00.0, 0.5 s");
                 s.End(0); s.MoveTo(0); s.End(5); Ok("part: shorter again " + now(), now() == "0-5");
             }
+            // half an hour: ten seconds are less than two pixels, and still can be moved with the mouse
+            using (var box = new Form { ClientSize = new Size(Look.Px(400), Look.Px(60)) }) using (var s = new PartSlider(1800, 10) { Size = new Size(Look.Px(328), Look.Px(32)) })
+            {
+                box.Controls.Add(s); box.Show(); Action<int, int> pull = (a, b) => { Mouse(s, 0x201, true, Look.Px(a), Look.Px(16)); Mouse(s, 0x200, true, Look.Px(b), Look.Px(16)); Mouse(s, 0x202, false, Look.Px(b), Look.Px(16)); }; Func<double, double, bool> at = (a, b) => Math.Abs(s.From - a) < 13 && Math.Abs(s.To - s.From - b) < .01;
+                pull(15, 65); Ok("part: a small piece is moved: " + s.Says, at(300, 10)); pull(60, 110); Ok("part: also from right next to it: " + s.Says, at(571, 10)); pull(200, 150); Ok("part: and from far away: " + s.Says, at(811, 10)); s.MoveTo(900); pull(155, 145); Ok("part: its grip still makes it longer: " + s.Says, at(840, 20)); box.Close();
+            }
             using (var s = new PartSlider(2.75, 20)) { Ok("part: all of a short one", s.From == 0 && s.To == 2.75 && s.Says == "0:00.0 to 0:02.8, 2.8 s"); s.Begin(1); s.MoveTo(9); Ok("part: up to its very end " + s.From + "-" + s.To, Math.Abs(s.To - 2.75) < 1e-9 && Math.Abs(s.From - 1) < 1e-9); } Ok("clock", FilmFile.Clock(63.5) == "1:03.5" && FilmFile.Clock(59.96) == "1:00.0");
             if (first != null) first.Dispose();
         }
@@ -592,9 +598,9 @@ namespace PartySoundboard
         class Street
         {
             class House { public Net Net; public IPAddress Ip; public int Port; public DateTime Last; public Dictionary<string, DateTime> To = new Dictionary<string, DateTime>(); }
-            static readonly IPEndPoint Server = new IPEndPoint(IPAddress.Parse("198.51.100.1"), 3478);
+            static readonly IPEndPoint Server = new IPEndPoint(IPAddress.Parse("198.51.100.1"), 3478), Other = new IPEndPoint(IPAddress.Parse("198.51.100.2"), 3478);
             readonly List<House> houses = new List<House>(); int next = 20000; public int CloseMs = 6000; public volatile bool Wild; // Wild: the server sees another door each time
-            public void Add(Net n) { var h = new House { Net = n, Ip = IPAddress.Parse("203.0.113." + (houses.Count + 1)) }; lock (houses) houses.Add(h); n.StunServers = new[] { Server.ToString() }; n.Router = (d, to) => Out(h, d, to); }
+            public void Add(Net n) { var h = new House { Net = n, Ip = IPAddress.Parse("203.0.113." + (houses.Count + 1)) }; lock (houses) houses.Add(h); n.StunServers = new[] { Server.ToString(), Other.ToString() }; n.Router = (d, to) => Out(h, d, to); }
 
             void Out(House h, byte[] d, IPEndPoint to)
             {
@@ -604,11 +610,11 @@ namespace PartySoundboard
                     var now = DateTime.UtcNow; Func<DateTime, bool> open = t => (now - t).TotalMilliseconds < CloseMs;
                     if (!open(h.Last)) { h.Port = next += 7; h.To.Clear(); }
                     h.Last = now; h.To[to.ToString()] = now; from = new IPEndPoint(h.Ip, h.Port); port = Wild ? next += 7 : h.Port;
-                    if (!to.Equals(Server)) { DateTime sent; other = houses.FirstOrDefault(x => x.Ip.Equals(to.Address) && x.Port == to.Port && open(x.Last) && x.To.TryGetValue(from.ToString(), out sent) && open(sent)); if (other == null) return; }
+                    if (!to.Equals(Server) && !to.Equals(Other)) { DateTime sent; other = houses.FirstOrDefault(x => x.Ip.Equals(to.Address) && x.Port == to.Port && open(x.Last) && x.To.TryGetValue(from.ToString(), out sent) && open(sent)); if (other == null) return; }
                 }
                 if (other != null) { ThreadPool.QueueUserWorkItem(_ => other.Net.OnDatagram(d, from)); return; }
                 byte[] a = h.Ip.GetAddressBytes(), r = new byte[32]; Buffer.BlockCopy(d, 0, r, 0, 20); r[0] = 1; r[1] = 1; r[3] = 12; r[21] = 0x20; r[23] = 8; r[25] = 1; r[26] = (byte)(port >> 8 ^ 0x21); r[27] = (byte)(port ^ 0x12); for (int i = 0; i < 4; i++) r[28 + i] = (byte)(a[i] ^ r[4 + i]);
-                ThreadPool.QueueUserWorkItem(_ => h.Net.OnDatagram(r, Server));
+                lock (h.To) h.Net.OnDatagram(r, to);
             }
         }
 
@@ -629,7 +635,17 @@ namespace PartySoundboard
             cy.Net.FromRelay(room.Topic, Convert.ToBase64String(room.Seal(Encoding.UTF8.GetBytes("ALSO|00000000000000fa|Far|203.0.113.99:5000|-|" + Net.NowS())))); street.Wild = true; Thread.Sleep(9000); int told = relay.Messages - m0; Ok("door: another one each time: " + told, told >= 1 && told <= 2);
             // whoever hides the address asks nobody for it
             var eve = home("Eve", 300); int asked = 0; var way = eve.Net.Router; eve.Net.Router = (d, to) => { asked++; way(d, to); }; eve.Net.SetHidden(true); eve.Net.Join(new Room(room.Code)); Wait(() => eve.Net.Friends().Count > 0, 8000); Thread.Sleep(1500); Ok("door: hidden stays hidden: " + asked, asked == 0 && eve.Net.Friends().All(f => !f.Direct));
-            foreach (var q in new[] { ann, ben, cy, dan, eve }) q.Net.Dispose(); relay.Stop();
+
+            // why somebody is on the relay
+            Func<Giver, string, RelayReason> why = (q, name) => { var x = q.Net.Friends().FirstOrDefault(f => f.Name == name); return x == null ? RelayReason.None : x.Reason; }; Action<Giver, string, string, string> comes = (q, id, name, where) => q.Net.FromRelay(room.Topic, Convert.ToBase64String(room.Seal(Encoding.UTF8.GetBytes("ALSO|" + id + "|" + name + "|" + where + "|" + Net.NowS()))));
+            foreach (var q in new[] { ann, cy, dan, eve }) q.Net.TryingFor = 2; Ok("why: we hide: " + why(eve, "Cy"), eve.Net.Friends().All(f => f.Reason == RelayReason.WeHide)); Ok("why: they hide", Wait(() => why(cy, "Eve") == RelayReason.TheyHide, 8000)); Ok("why: no reason needed", why(cy, "Dan") == RelayReason.None);
+            street.Wild = false; foreach (var q in new[] { ann, ben, cy, dan }) q.Net.Dispose(); var hal = home("Hal", 60000); hal.Net.TryingFor = 2; hal.Net.Join(new Room(room.Code)); Wait(() => hal.Net.Friends().Count > 0, 8000); comes(hal, "00000000000000fb", "Near", "203.0.113.98:5000|192.168.1.7:5000"); comes(hal, "00000000000000fc", "Mute", "-|192.168.1.8:5000"); Ok("why: first it tries", why(hal, "Near") == RelayReason.Trying);
+            Ok("why: nothing gets through: " + why(hal, "Near"), Wait(() => why(hal, "Near") == RelayReason.Blocked, 6000)); Ok("why: they have no address: " + why(hal, "Mute"), Wait(() => why(hal, "Mute") == RelayReason.TheyFindNothing, 6000)); quiet(); m0 = relay.Messages; string near = hal.Net.Friends().First(f => f.Name == "Near").Id; Ok("why: tries again", hal.Net.TryAgain(near) && why(hal, "Near") == RelayReason.Trying && !hal.Net.TryAgain(near) && !hal.Net.TryAgain("nobody") && !eve.Net.TryAgain(eve.Net.Friends()[0].Id));
+            Ok("why: and says so again", Wait(() => why(hal, "Near") == RelayReason.Blocked, 6000)); Ok("why: that cost nothing: " + (relay.Messages - m0), relay.Messages == m0); street.Wild = true; hal.Net.TryAgain(near); Ok("why: a strict router: " + why(hal, "Near"), Wait(() => why(hal, "Near") == RelayReason.StrictRouter, 8000)); street.Wild = false;
+            var ivy = home("Ivy", 2000); ivy.Net.TryingFor = 2; ivy.Net.Router = (d, to) => { }; ivy.Net.Join(new Room(room.Code)); Wait(() => ivy.Net.Friends().Count > 0, 12000); comes(ivy, "00000000000000fb", "Near", "203.0.113.98:5000|-"); Ok("why: we have no address: " + why(ivy, "Near"), Wait(() => why(ivy, "Near") == RelayReason.WeFindNothing, 8000));
+            // two who missed each other, as with v2.7: trying again finds the way
+            var jon = home("Jon", never); var kim = home("Kim", never); room = new Room(Room.NewCode()); jon.Net.TryingFor = kim.Net.TryingFor = 2; jon.Net.Join(room); Thread.Sleep(7000); kim.Net.Join(new Room(room.Code)); Ok("why: they missed each other", Wait(() => why(jon, "Kim") == RelayReason.Blocked, 12000)); Ok("why: trying again finds the way", jon.Net.TryAgain(jon.Net.Friends()[0].Id) && Wait(() => jon.Box.Sees(1, true) && kim.Box.Sees(1, true), 10000));
+            foreach (var q in new[] { eve, hal, ivy, jon, kim }) q.Net.Dispose(); relay.Stop();
         }
 
         /// The delay of friends who are connected through the relay, and what measuring it costs.
@@ -824,6 +840,15 @@ namespace PartySoundboard
                         {
                             Press(f, All(f).First(c => c.Text == "Past matches")); PumpFor(30); foreach (var t in Covered(f)) Ok("past matches, " + at + ", " + t, false); SavePage(f, Path.Combine(pictures, "past matches " + (int)Math.Round(k * 100) + ".png")); Press(f, All(f).First(c => c.Text == "Recent plays"));
                         }
+                        // why somebody is on the relay: every reason, next to its "?"
+                        var real = f.List.Rows; var some = real.Select(x => (string[])x.Clone()).ToArray(); some[1][0] = "\u25CB" + some[1][0].Substring(1); some[1][1] = "through the relay, 148 ms";
+                        foreach (RelayReason r in Enum.GetValues(typeof(RelayReason)))
+                        {
+                            leave(f.List); some = some.Select(x => (string[])x.Clone()).ToArray(); some[1][5] = ((int)r).ToString(); f.List.ShowRows(some); var ask = f.List.AskAt(1); if (r == RelayReason.None) { Ok("why: no ? without a reason", ask.IsEmpty); continue; }
+                            mouse(f.List, ask.X + 8, ask.Y + 8); Ok("why: " + r + " at " + at + ": " + f.Why.Says, !ask.IsEmpty && f.Why.Visible && !near.Visible && !f.Why.Says.Contains("…") && f.ClientRectangle.Contains(f.Why.Bounds) && !f.Why.Bounds.IntersectsWith(f.RectangleToClient(f.List.RectangleToScreen(Look.Px(ask)))));
+                            if (pictures != null && k <= 2 && (r == RelayReason.Blocked || k == 1)) SavePage(f, Path.Combine(pictures, "why " + r + " " + (int)Math.Round(k * 100) + ".png"));
+                        }
+                        Ok("why: also for screen readers", f.List.AccessibilityObject.GetChild(1).Description.StartsWith("Both PCs tried")); mouse(f.List, 200, FriendList.HeadRow + 18); Ok("why: gone with the mouse", !f.Why.Visible); leave(f.List); f.List.ShowRows(real);
                         mouse(f.List, 15, FriendList.HeadRow + 18); Ok("closer: inside the window at " + at, near.Visible && f.ClientRectangle.Contains(near.Bounds) && near.Width == Look.Px(176));
                         if (pictures != null && k <= 2) { mouse(f.List, 15, FriendList.HeadRow + 18); SavePage(f, Path.Combine(pictures, "closer " + (int)Math.Round(k * 100) + ".png")); } leave(f.List);
                     }
@@ -1214,7 +1239,7 @@ namespace PartySoundboard
         static IEnumerable<Control> All(Control c) { return c.Controls.Cast<Control>().SelectMany(x => new[] { x }.Concat(All(x))); }
         /// Where everything is, but for what moves on purpose: the line at the top (it is as wide as the page leaves
         /// room for) and the text in the card of friends' sounds (beside a picture while one is offered).
-        static string Places(Form f) { return f.ClientSize + " " + string.Join("\n", All(f).Where(c => !(c is Closeup) && !(c is Label && (c.Parent == f || (c.Parent is Card && ((Card)c.Parent).Title == "Sounds from friends")))).Select((c, i) => i + " " + c.GetType().Name + " " + c.Bounds)); }
+        static string Places(Form f) { return f.ClientSize + " " + string.Join("\n", All(f).Where(c => !(c is Bubble) && !(c is Label && (c.Parent == f || (c.Parent is Card && ((Card)c.Parent).Title == "Sounds from friends")))).Select((c, i) => i + " " + c.GetType().Name + " " + c.Bounds)); }
         static bool Shown(Control c) { for (var p = c; p != null; p = p.Parent) if (!p.Visible && !(p is Form && p.Parent == null)) return false; return true; }
 
         /// Whether a control is set to show, also before its window has been shown, when Visible still says false.
@@ -1267,6 +1292,32 @@ namespace PartySoundboard
             }
         }
 
+        /// Closes a window in a room while the relay doesn't answer: the goodbye takes its time, but nobody sees that.
+        static void CloseSlowly(MainForm f)
+        {
+            var silent = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0); silent.Start(); string name = "PartySoundboard.Check." + Guid.NewGuid().ToString("N"); EventWaitHandle x; f.ListenForSecondStart(new EventWaitHandle(false, EventResetMode.AutoReset, name));
+            var h = f.Handle; bool there = EventWaitHandle.TryOpenExisting(name, out x), shown = IsWindowVisible(h), hidden = false, given = false; if (there) x.Dispose(); f.Network.RelayBase = "http://127.0.0.1:" + ((IPEndPoint)silent.LocalEndpoint).Port;
+            var watch = new Thread(() => { Thread.Sleep(700); hidden = !IsWindowVisible(h); EventWaitHandle y; given = !EventWaitHandle.TryOpenExisting(name, out y); if (!given) y.Dispose(); });
+            var took = System.Diagnostics.Stopwatch.StartNew(); watch.Start(); f.Close(); long ms = took.ElapsedMilliseconds; watch.Join(); silent.Stop(); MemoryRelay.Unsubscribe(f.Network);
+            Ok("closing: the goodbye takes " + ms + " ms", shown && there && ms > 1200 && ms < 5000); Ok("closing: the window is gone before that", hidden); Ok("closing: opening it again gets a new one", given);
+        }
+
+        /// Opening it again: the first one comes up, or if that is just closing, a new one starts afterwards.
+        static void AgainChecks()
+        {
+            Func<string, int, bool?> start = (name, ms) => { bool? result = null; var t = new Thread(() => { bool first; using (var one = new Mutex(true, name, out first)) result = first ? true : Program.OnlyOne(one, name + ".show", ms); }); t.Start(); t.Join(); return result; };
+            string a = "PartySoundboard.Check." + Guid.NewGuid().ToString("N"), b = a + "b"; bool mine;
+            using (var held = new Mutex(true, a, out mine))
+            {
+                Ok("again: it doesn't listen", mine && start(a, 700) == null);
+                using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, a + ".show")) Ok("again: the first one comes up", start(a, 10000) == false && show.WaitOne(0) && !show.WaitOne(0));
+                held.ReleaseMutex();
+            }
+            // one that is closing: hears it, stops listening, and is gone a second later
+            var ready = new ManualResetEvent(false); var closing = new Thread(() => { bool first; using (new Mutex(true, b, out first)) { using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, b + ".show")) { ready.Set(); show.WaitOne(5000); } Thread.Sleep(1000); } });
+            closing.Start(); ready.WaitOne(); var took = System.Diagnostics.Stopwatch.StartNew(); bool? alone = start(b, 10000); Ok("again: waits for one that is closing: " + took.ElapsedMilliseconds + " ms", alone == true && took.ElapsedMilliseconds > 800 && took.ElapsedMilliseconds < 5000); closing.Join(); Ok("again: nobody is there", start(b, 100) == true);
+        }
+
         /// The window in a room with three friends, without sounds: also where there is no sound card.
         static void WindowChecks()
         {
@@ -1309,7 +1360,7 @@ namespace PartySoundboard
                 // Windows wants to shut down, and another program says no
                 FormClosingEventHandler no2 = (s, e) => e.Cancel = true; f.FormClosing += no2; f.Close(); PumpFor(100); Ok("a cancelled shutdown changes nothing", !f.IsDisposed && f.Visible && f.Network.Room != null && f.Network.Friends().Count == 3); f.FormClosing -= no2;
                 int heard = friends[0].Box.Count; PumpFor(450); f.Press(Combo.Tab); p1++; Ok("friends still hear it", PumpUntil(() => friends[0].Box.Count == heard + 1, 5000)); PumpFor(500);
-                f.Close(); PumpFor(50); Ok("closed", f.IsDisposed);
+                CloseSlowly(f); PumpFor(50); Ok("closed", f.IsDisposed);
             }
             catch (Exception ex) { Ok("the window went through: " + ex, false); }
             finally { Recorder.Pretend = false; foreach (var g in friends) g.Net.Dispose(); Environment.SetEnvironmentVariable("PARTYSOUNDBOARD_DATA", null); }

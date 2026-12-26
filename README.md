@@ -28,6 +28,8 @@ A small Windows app: one file, no installer, no account. (It used to be called T
 - The **Room** page shows how many are in the room and how they are connected (directly or through the relay, with the
   delay: how long a message takes there and back), how many times everyone has pressed a key in this match and in total
   since opening PartySoundboard, and what was played lately. Hold the mouse over a picture to see it larger.
+- A friend who is connected **via relay** has a small **?** next to that. Hold the mouse over it to see why, and what helps;
+  click it to try a direct connection again.
 - Turn on **Closing hides it in the tray** in Settings to keep it going without the window. Click its icon next to the
   clock to open it again; right-click it to quit.
 - Settings also has six colour pairs, from Blurple to Mono. The window is black, for OLED screens too, and as

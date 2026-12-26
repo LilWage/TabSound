@@ -218,51 +218,28 @@ namespace PartySoundboard
         }
     }
 
-    /// Somebody's picture up close, next to the small one while the mouse is on that. The mouse goes through it.
-    public class Closeup : Control
+    /// Something that shows next to what the mouse is on, over everything else in the window.
+    public abstract class Bubble : Control
     {
-        const int W = 176, H = 206, Side = 152;
-        static readonly Font body = Look.Bold(9.75f);
-        Func<Portrait> who;
-        Portrait shown;
-        string name = "";
-        Control from;
-
-        public Closeup()
+        protected Bubble()
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            Size = new Size(W, H);
             BackColor = Look.Card;
             TabStop = false;
             Visible = false;
             AccessibleRole = AccessibleRole.Graphic;
         }
 
-        /// `at`: the small picture, as a place in the window; `room`: how large that is. Without a picture it goes away.
-        public void Show(Control small, Rectangle at, string name, Func<Portrait> who, Size room)
+        /// At the right of that place in the window, or at its left if there is no room; `room`: how large the window is.
+        protected void ShowNext(Rectangle at, int w, int h, Size room)
         {
-            if (who == null || who() == null) { if (from == small) Away(); return; }
             int x = at.Right + 8;
-            if (x + W > room.Width - 8) x = at.Left - 8 - W;
-            var place = new Rectangle(x, Math.Max(8, Math.Min(room.Height - 8 - H, at.Top + at.Height / 2 - H / 2)), W, H);
-            from = small;
-            this.who = who;
-            if (this.name != name || shown != who()) { this.name = name; shown = who(); Invalidate(); } // (two can have the same name)
-            AccessibleName = name + "'s picture";
+            if (x + w > room.Width - 8) x = at.Left - 8 - w;
+            var place = new Rectangle(x, Math.Max(8, Math.Min(room.Height - 8 - h, at.Top + at.Height / 2 - h / 2)), w, h);
             if (Look.At(this) != place) Look.Put(this, place);
             if (Visible) return;
             BringToFront();
             Visible = true;
-        }
-
-        public void Away() { from = null; who = null; shown = null; Visible = false; }
-
-        public void Step(long then, long now)
-        {
-            if (!Visible) return;
-            var p = who();
-            if (p == null) Away(); // removed, or friends' pictures were turned off
-            else if (p != shown || p.Moved(then, now)) { shown = p; Invalidate(); } // the large one may have arrived just now
         }
 
         protected override void OnResize(EventArgs e)
@@ -277,6 +254,101 @@ namespace PartySoundboard
         {
             if (m.Msg == 0x84) { m.Result = (IntPtr)(-1); return; } // what is behind it gets the mouse
             base.WndProc(ref m);
+        }
+    }
+
+    /// Why a friend is connected through the relay, and what helps.
+    public class WhyCard : Bubble
+    {
+        const int W = 316, Edge = 14;
+        static readonly Font head = Look.Bold(9.75f), body = Look.Body(9.75f), small = Look.Body(9f);
+        string title = "", last = "";
+        List<string> why = new List<string>(), help = new List<string>();
+
+        public WhyCard() { AccessibleRole = AccessibleRole.ToolTip; }
+
+        /// What it says about a friend: the reason, and what to do about it.
+        public static string[] Explain(RelayReason r, string name)
+        {
+            switch (r)
+            {
+                case RelayReason.WeHide: return new[] { "You hide your internet address, so friends reach you only through the relay.", "To connect directly, turn that off in Settings." };
+                case RelayReason.TheyHide: return new[] { name + " hides their internet address.", "Only they can change that, in their Settings." };
+                case RelayReason.Trying: return new[] { "Still trying to connect directly.", "This usually takes only a few seconds." };
+                case RelayReason.WeFindNothing: return new[] { "Your PC can't find out its own internet address.", "A firewall, a VPN, or a school or work network may be in the way. Turn the VPN off, and allow PartySoundboard in Windows Firewall." };
+                case RelayReason.TheyFindNothing: return new[] { name + "'s PC can't find out its own internet address.", "A firewall, a VPN, or a school or work network may be in the way there." };
+                case RelayReason.StrictRouter: return new[] { "Your router uses another port for every friend, so most of them can't find the way in.", "Look for \"NAT type\" in the router's settings: Open or Moderate works, Strict often doesn't." };
+                case RelayReason.Blocked: return new[] { "Both PCs tried, but nothing got through directly.", "Check on both: the newest version, no VPN, and PartySoundboard allowed in Windows Firewall. Some routers never let it through." };
+                default: return null;
+            }
+        }
+
+        /// Whether another try can change it.
+        public static bool CanTry(RelayReason r) { return r == RelayReason.WeFindNothing || r == RelayReason.TheyFindNothing || r == RelayReason.StrictRouter || r == RelayReason.Blocked; }
+
+        public string Says { get { return title + " " + string.Join(" ", why.Concat(help)) + " " + last; } }
+
+        public void Show(Rectangle at, string name, string reason, string advice, bool again, Size room)
+        {
+            title = "Why " + name + " is on the relay";
+            why = Look.Wrap(reason, body, W - 2 * Edge, 9);
+            help = Look.Wrap(advice, body, W - 2 * Edge, 9);
+            last = again ? "Click the ? to try again." : "Sounds still work. Only GIFs stand still.";
+            AccessibleName = title;
+            AccessibleDescription = reason + " " + advice;
+            Invalidate();
+            ShowNext(at, W, 2 * Edge + 22 + (why.Count + help.Count) * Look.Pitch(body) + 6 + 8 + 18, room);
+        }
+
+        public void Away() { Visible = false; }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            int w, h, y = Edge, line = Look.Pitch(body);
+            var g = Look.Start(e, this, out w, out h);
+            g.Clear(BackColor);
+            Look.Outline(g, Look.Stroke, 1, new RectangleF(0.5f, 0.5f, w - 1, h - 1), Look.CardRadius, false);
+            Look.Draw(g, title, head, new Rectangle(Edge, y, w - 2 * Edge, 18), Look.Head, Look.OneLine | TextFormatFlags.EndEllipsis);
+            y += 22;
+            foreach (string t in why) { Look.Draw(g, t, body, new Rectangle(Edge, y, w - 2 * Edge, line), Look.Fg, Look.OneLine); y += line; }
+            y += 6;
+            foreach (string t in help) { Look.Draw(g, t, body, new Rectangle(Edge, y, w - 2 * Edge, line), Look.Dim, Look.OneLine); y += line; }
+            y += 8;
+            Look.Draw(g, last, small, new Rectangle(Edge, y, w - 2 * Edge, 18), Look.AccLight, Look.OneLine);
+        }
+    }
+
+    /// Somebody's picture up close, next to the small one while the mouse is on that. The mouse goes through it.
+    public class Closeup : Bubble
+    {
+        const int W = 176, H = 206, Side = 152;
+        static readonly Font body = Look.Bold(9.75f);
+        Func<Portrait> who;
+        Portrait shown;
+        string name = "";
+        Control from;
+
+        public Closeup() { Size = new Size(W, H); }
+
+        /// `at`: the small picture, as a place in the window; `room`: how large that is. Without a picture it goes away.
+        public void Show(Control small, Rectangle at, string name, Func<Portrait> who, Size room)
+        {
+            if (who == null || who() == null) { if (from == small) Away(); return; }
+            from = small;
+            this.who = who;
+            if (this.name != name || shown != who()) { this.name = name; shown = who(); Invalidate(); } // (two can have the same name)
+            AccessibleName = name + "'s picture";
+            ShowNext(at, W, H, room);
+        }
+
+        public void Away() { from = null; who = null; shown = null; Visible = false; }
+
+        public void Step(long then, long now)
+        {
+            if (!Visible) return;
+            var p = who();
+            if (p == null) Away(); // removed, or friends' pictures were turned off
+            else if (p != shown || p.Moved(then, now)) { shown = p; Invalidate(); } // the large one may have arrived just now
         }
 
         protected override void OnPaint(PaintEventArgs e)
