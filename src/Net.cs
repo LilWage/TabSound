@@ -396,13 +396,14 @@ namespace PartySoundboard
             stunTx = tx;
             asking = true;
             var before = stunFrom;
+            if (NoDirect) return; // hidden meanwhile
             if (!all && before != null && unanswered++ < 2) { SendOut(req, before); return; }
             foreach (string s in StunServers)
             {
                 try
                 {
                     var ep = Resolve(s);
-                    if (ep != null) SendOut(req, ep);
+                    if (ep != null && !NoDirect) SendOut(req, ep);
                 }
                 catch { }
             }
@@ -774,7 +775,18 @@ namespace PartySoundboard
             if ((DateTime.UtcNow - lastStun).TotalMilliseconds > DoorMs)
             {
                 lastStun = DateTime.UtcNow;
-                ThreadPool.QueueUserWorkItem(_ => { try { AskAddress(false); } catch (Exception ex) { Say("Error: " + ex.Message); } }); // looking up a server can take a while
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    try
+                    {
+                        // another Wi-Fi: friends in the same network need the new address there, too
+                        var was = Lan;
+                        FindLan();
+                        if (!Equals(was, Lan)) lock (gate) moved = true;
+                        AskAddress(false); // looking up a server can take a while
+                    }
+                    catch (Exception ex) { Say("Error: " + ex.Message); }
+                });
             }
             lock (gate)
             {
