@@ -338,6 +338,17 @@ namespace PartySoundboard
         readonly ManualResetEvent subReady = new ManualResetEvent(false);
         volatile HttpWebRequest subReq;
         DateTime lastPresence = DateTime.MinValue, lastStun = DateTime.MinValue;
+        // Routers close the door to a program that sends nothing for half a minute, and open another one the next time.
+        // Whoever was alone in the room so long would tell a newcomer about the old one, and they would never reach each
+        // other directly. So it is kept open, and friends hear of it if it is another one anyway.
+        public int DoorMs = 20000;
+        volatile bool asking;    // the first answer counts
+        IPEndPoint stunFrom;     // who answered: to another server, some routers show another door
+        int unanswered, moves;   // questions in a row; how often we told friends about another door
+        bool moved;              // friends don't know our newest address yet. Belongs to `gate`
+        DateTime movedAt = DateTime.MinValue;
+        /// For the checks: a pretended router, in place of the network.
+        public Action<byte[], IPEndPoint> Router;
         static readonly DateTime Epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         static readonly Stopwatch Clock = Stopwatch.StartNew();
         static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
@@ -373,20 +384,38 @@ namespace PartySoundboard
         public bool DiscoverPublic(int waitMs)
         {
             stunDone.Reset();
-            stunTx = RandomBytes(12);
-            byte[] req = Stun.Request(stunTx);
+            AskAddress(true);
+            return stunDone.WaitOne(waitMs);
+        }
+
+        /// The answer comes in later. `all`: every server, otherwise only the one that answered before.
+        void AskAddress(bool all)
+        {
+            lastStun = DateTime.UtcNow;
+            byte[] tx = RandomBytes(12), req = Stun.Request(tx);
+            stunTx = tx;
+            asking = true;
+            var before = stunFrom;
+            if (NoDirect) return; // hidden meanwhile
+            if (!all && before != null && unanswered++ < 2) { SendOut(req, before); return; }
             foreach (string s in StunServers)
             {
                 try
                 {
                     var ep = Resolve(s);
-                    if (ep != null) udp.Send(req, req.Length, ep);
+                    if (ep != null && !NoDirect) SendOut(req, ep);
                 }
                 catch { }
             }
-            bool ok = stunDone.WaitOne(waitMs);
-            lastStun = DateTime.UtcNow;
-            return ok;
+        }
+
+        bool DoorMayBeClosed { get { return Public == null || (DateTime.UtcNow - lastStun).TotalMilliseconds > 1.5 * DoorMs; } }
+
+        void SendOut(byte[] d, IPEndPoint to)
+        {
+            var other = Router;
+            if (other != null) { other(d, to); return; }
+            try { udp.Send(d, d.Length, to); } catch { }
         }
 
         public void Join(Room r, bool made = false)
@@ -398,7 +427,7 @@ namespace PartySoundboard
                 myIds.Add(id0);
                 missedPresence = false;
                 againAt = DateTime.MinValue;
-                misses = 0;
+                misses = moves = 0;
                 owner = made;
                 joinedMs = NowMs();
                 joinedAt = NowS();
@@ -421,7 +450,7 @@ namespace PartySoundboard
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 FindLan();
-                if (!NoDirect && RelayBase != "memory" && (Public == null || (DateTime.UtcNow - lastStun).TotalMinutes > 10))
+                if (!NoDirect && RelayBase != "memory" && DoorMayBeClosed)
                 {
                     if (!DiscoverPublic(2500)) Say("Couldn't find this PC's address. The relay still works.");
                 }
@@ -461,7 +490,7 @@ namespace PartySoundboard
             Fire(Changed);
             ThreadPool.QueueUserWorkItem(_ =>
             {
-                if (!hide && RelayBase != "memory" && (Public == null || (DateTime.UtcNow - lastStun).TotalMinutes > 10)) DiscoverPublic(2500);
+                if (!hide && RelayBase != "memory" && DoorMayBeClosed) DiscoverPublic(2500);
                 // hidden: one message, without our address. Visible again: ask for theirs, too.
                 if (Now(mine) && NoDirect == hide) Announce(hide ? "ALSO" : "HERE");
             });
@@ -704,6 +733,7 @@ namespace PartySoundboard
                 if (tell) Announce("ALSO");
                 TellDelays(r);
                 AskForFiles();
+                KeepDoor();
                 bool anyRelay = false, changed = false;
                 foreach (var peer in Snapshot())
                 {
@@ -739,6 +769,38 @@ namespace PartySoundboard
             catch (Exception ex) { Say("Error: " + ex.Message); }
         }
 
+        void KeepDoor()
+        {
+            if (NoDirect || RelayBase == "memory") return;
+            if ((DateTime.UtcNow - lastStun).TotalMilliseconds > DoorMs)
+            {
+                lastStun = DateTime.UtcNow;
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    try
+                    {
+                        // another Wi-Fi: friends in the same network need the new address there, too
+                        var was = Lan;
+                        FindLan();
+                        if (!Equals(was, Lan)) lock (gate) moved = true;
+                        AskAddress(false); // looking up a server can take a while
+                    }
+                    catch (Exception ex) { Say("Error: " + ex.Message); }
+                });
+            }
+            lock (gate)
+            {
+                // Only friends we don't reach directly have to know, and each time costs a relay message: with a router that
+                // always takes another door it is told less and less often.
+                if (!moved || !peers.Values.Any(p => !Directly(p) && (p.Pub != null || p.Lan != null))) return;
+                if ((DateTime.UtcNow - movedAt).TotalSeconds < (moves == 0 ? 0 : Math.Min(3600, 5 * Math.Pow(2, Math.Min(moves, 10))))) return;
+                moves++;
+                movedAt = DateTime.UtcNow;
+                foreach (var p in peers.Values) if (!Directly(p)) p.TryingSince = DateTime.UtcNow; // both sides try again at the same time
+            }
+            Announce("ALSO");
+        }
+
         void ReceiveLoop()
         {
             while (running)
@@ -753,12 +815,18 @@ namespace PartySoundboard
             }
         }
 
-        void OnDatagram(byte[] d, IPEndPoint from)
+        /// Public for the checks, where a pretended router brings it.
+        public void OnDatagram(byte[] d, IPEndPoint from)
         {
             if (Stun.IsResponse(d))
             {
                 var ep = Stun.Parse(d, stunTx);
-                if (ep != null) { Public = ep; stunDone.Set(); }
+                if (ep == null || !asking) return;
+                asking = false;
+                unanswered = 0;
+                stunFrom = from;
+                if (!ep.Equals(Public)) { Public = ep; lock (gate) moved = true; }
+                stunDone.Set();
                 return;
             }
             var r = room;
@@ -975,7 +1043,7 @@ namespace PartySoundboard
         {
             lastPresence = DateTime.UtcNow;
             string sounds, big;
-            lock (gate) { sounds = SoundRef.PackAll(mine) + "|" + picture; big = Picture.PackLarge(large); mineChanged = DateTime.MinValue; }
+            lock (gate) { sounds = SoundRef.PackAll(mine) + "|" + picture; big = Picture.PackLarge(large); mineChanged = DateTime.MinValue; moved = false; }
             string msg = kind + "|" + Id + "|" + Clean(Name) + "|" + (NoDirect ? "-|-" : Ep(Public) + "|" + Ep(Lan)) + "|" + NowS() + "|" + seq + "|" + sounds + "|" + MatchText() + "|" + TotalText() + "|";
             if (Encoding.UTF8.GetByteCount(msg) + big.Length < MaxRelay) msg += big; // (with ten very long names of sounds, friends see the small picture)
             Publish(msg + "|" + Echoes(msg), room, 0);
@@ -1057,7 +1125,7 @@ namespace PartySoundboard
             byte[] pkt = new byte[box.Length + 3];
             pkt[0] = (byte)'T'; pkt[1] = (byte)'S'; pkt[2] = (byte)'1';
             Buffer.BlockCopy(box, 0, pkt, 3, box.Length);
-            try { udp.Send(pkt, pkt.Length, ep); } catch { }
+            SendOut(pkt, ep);
         }
 
         void Publish(string text, Room r, int waitMs)

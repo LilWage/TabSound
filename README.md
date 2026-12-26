@@ -158,8 +158,8 @@ You can check that: in [`src/Keys.cs`](src/Keys.cs) `RawKeys` receives the keys 
   to measure the delay), greeting someone who joins, changing your sounds or picture and sending or fetching one cost
   about one each. (GIFs themselves cost none: they don't go through the relay.) When they are used up, PartySoundboard says
   when the relay is back and goes on by itself; direct friends aren't affected.
-- Google's and Cloudflare's public STUN servers are asked for the internet address of your PC, unless you
-  hide it.
+- Google's and Cloudflare's public STUN servers are asked for the internet address of your PC, every 20 seconds while
+  you are in a room, unless you hide it. That also keeps your router open for friends who come in later.
 - Messages and files are encrypted (AES-256, with HMAC-SHA256) with keys made from the room code. Anyone who has the
   code can join, so treat it like a password. Nobody outside this project has reviewed the encryption.
 - To look for updates, it asks GitHub, which then sees your internet address. Nothing else is sent.

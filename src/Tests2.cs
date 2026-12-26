@@ -471,6 +471,51 @@ namespace PartySoundboard
             Directory.Delete(home, true); Directory.Delete(dir, true);
         }
 
+        /// Homes whose routers work like most do: a program has the same door while it keeps sending, another one after a
+        /// break, and through it come only answers from where it sent something a moment ago.
+        class Street
+        {
+            class House { public Net Net; public IPAddress Ip; public int Port; public DateTime Last; public Dictionary<string, DateTime> To = new Dictionary<string, DateTime>(); }
+            static readonly IPEndPoint Server = new IPEndPoint(IPAddress.Parse("198.51.100.1"), 3478);
+            readonly List<House> houses = new List<House>(); int next = 20000; public int CloseMs = 6000; public volatile bool Wild; // Wild: the server sees another door each time
+            public void Add(Net n) { var h = new House { Net = n, Ip = IPAddress.Parse("203.0.113." + (houses.Count + 1)) }; lock (houses) houses.Add(h); n.StunServers = new[] { Server.ToString() }; n.Router = (d, to) => Out(h, d, to); }
+
+            void Out(House h, byte[] d, IPEndPoint to)
+            {
+                IPEndPoint from; House other = null; int port;
+                lock (houses)
+                {
+                    var now = DateTime.UtcNow; Func<DateTime, bool> open = t => (now - t).TotalMilliseconds < CloseMs;
+                    if (!open(h.Last)) { h.Port = next += 7; h.To.Clear(); }
+                    h.Last = now; h.To[to.ToString()] = now; from = new IPEndPoint(h.Ip, h.Port); port = Wild ? next += 7 : h.Port;
+                    if (!to.Equals(Server)) { DateTime sent; other = houses.FirstOrDefault(x => x.Ip.Equals(to.Address) && x.Port == to.Port && open(x.Last) && x.To.TryGetValue(from.ToString(), out sent) && open(sent)); if (other == null) return; }
+                }
+                if (other != null) { ThreadPool.QueueUserWorkItem(_ => other.Net.OnDatagram(d, from)); return; }
+                byte[] a = h.Ip.GetAddressBytes(), r = new byte[32]; Buffer.BlockCopy(d, 0, r, 0, 20); r[0] = 1; r[1] = 1; r[3] = 12; r[21] = 0x20; r[23] = 8; r[25] = 1; r[26] = (byte)(port >> 8 ^ 0x21); r[27] = (byte)(port ^ 0x12); for (int i = 0; i < 4; i++) r[28 + i] = (byte)(a[i] ^ r[4 + i]);
+                ThreadPool.QueueUserWorkItem(_ => h.Net.OnDatagram(r, Server));
+            }
+        }
+
+        /// Friends reach each other directly, however long somebody was alone in the room before.
+        static void DoorChecks()
+        {
+            var relay = new FakeRelay(); var street = new Street(); Func<string, int, Giver> home = (name, ms) => { var g = new Giver(name, FakeRelay.Url, false); street.Add(g.Net); g.Net.DoorMs = ms; return g; };
+            Action quiet = () => { int last = -1; do { last = relay.Messages; Thread.Sleep(2000); } while (relay.Messages != last); }; const int never = int.MaxValue;
+            // as it was: the address is only asked for when coming in, and the door has closed when the friend knocks
+            var ann = home("Ann", never); var ben = home("Ben", never); var room = new Room(Room.NewCode()); ann.Net.Join(room); Thread.Sleep(7000); ben.Net.Join(new Room(room.Code));
+            Ok("door: they hear of each other", Wait(() => ann.Box.Sees(1, false) && ben.Box.Sees(1, false), 8000)); Thread.Sleep(6000); Ok("door: closed after a while alone", ann.Box.Sees(1, false) && ben.Box.Sees(1, false));
+            ann.Net.DoorMs = ben.Net.DoorMs = 2000; Ok("door: found again, also later", Wait(() => ann.Box.Sees(1, true) && ben.Box.Sees(1, true), 10000));
+            // as it is now
+            var cy = home("Cy", 2000); var dan = home("Dan", 2000); var all = new[] { cy, dan, ann }; room = new Room(Room.NewCode()); cy.Net.Join(room); Thread.Sleep(7000); dan.Net.Join(new Room(room.Code)); Ok("door: open after a while alone", Wait(() => cy.Box.Sees(1, true) && dan.Box.Sees(1, true), 8000));
+            ann.Net.Join(new Room(room.Code)); Ok("door: and for a third one", Wait(() => all.All(q => q.Box.Sees(2, true)), 8000)); quiet(); int m0 = relay.Messages; Thread.Sleep(7000); Ok("door: costs nothing on the relay: " + (relay.Messages - m0), relay.Messages == m0 && all.All(q => q.Box.Sees(2, true)));
+            ann.Net.Play(); Ok("door: a press goes directly", Wait(() => cy.Box.Count == 1 && dan.Box.Count == 1, 3000) && relay.Messages == m0);
+            // a router that shows another door each time, and a friend who can't be reached: told only now and then
+            cy.Net.FromRelay(room.Topic, Convert.ToBase64String(room.Seal(Encoding.UTF8.GetBytes("ALSO|00000000000000fa|Far|203.0.113.99:5000|-|" + Net.NowS())))); street.Wild = true; Thread.Sleep(9000); int told = relay.Messages - m0; Ok("door: another one each time: " + told, told >= 1 && told <= 2);
+            // whoever hides the address asks nobody for it
+            var eve = home("Eve", 300); int asked = 0; var way = eve.Net.Router; eve.Net.Router = (d, to) => { asked++; way(d, to); }; eve.Net.SetHidden(true); eve.Net.Join(new Room(room.Code)); Wait(() => eve.Net.Friends().Count > 0, 8000); Thread.Sleep(1500); Ok("door: hidden stays hidden: " + asked, asked == 0 && eve.Net.Friends().All(f => !f.Direct));
+            foreach (var q in new[] { ann, ben, cy, dan, eve }) q.Net.Dispose(); relay.Stop();
+        }
+
         /// The delay of friends who are connected through the relay, and what measuring it costs.
         static void DelayChecks()
         {
@@ -1013,7 +1058,7 @@ namespace PartySoundboard
 
             // "I'm here" fails once: said again, and friends see each circle
             var fin = new Giver("Fin", FakeRelay.Url, true); var gil = new Giver("Gil", FakeRelay.Url, true); var third = new Room(Room.NewCode()); fin.Net.AgainMs = 1500; gil.Net.Join(third); relay.Settled(gil.Box); foreach (var q in new[] { dan, eve }) q.Net.Dispose(); Thread.Sleep(1500);
-            relay.Broken = 1; fin.Net.Join(new Room(third.Code)); Ok("the first hello fails", Wait(() => fin.Box.Said.Any(x => x.StartsWith("The relay can't be reached")), 10000) && gil.Net.Friends().Count == 0);
+            relay.BrokenIn = third.Topic; /* Ann may still have somebody to answer in the other room */ relay.Broken = 1; fin.Net.Join(new Room(third.Code)); Ok("the first hello fails", Wait(() => fin.Box.Said.Any(x => x.StartsWith("The relay can't be reached")), 10000) && gil.Net.Friends().Count == 0);
             Ok("and is said again", Wait(() => fin.Net.Friends().Count == 1 && gil.Net.Friends().Count == 1, 15000)); relay.Settled(fin.Box, gil.Box); m0 = relay.Messages; Thread.Sleep(4000); Ok("only until it works", relay.Messages == m0);
             foreach (var q in new[] { ann, ben, cy, fin, gil }) q.Net.Dispose(); relay.Stop();
         }
