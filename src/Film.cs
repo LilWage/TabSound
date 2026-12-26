@@ -488,6 +488,7 @@ namespace PartySoundboard
         RectangleF part;
         int asked = 1;     // goes up when it has to start again
         bool stop, paused, failed;
+        double gap = .03;  // seconds from one frame to the next, at least
         Frame ready;
         /// There is one to Take. Comes from the other thread.
         public event Action Ready;
@@ -517,6 +518,9 @@ namespace PartySoundboard
         /// Another part of the picture.
         public RectangleF Part { set { lock (gate) part = value; } }
         public bool Paused { get { lock (gate) return paused; } set { lock (gate) { paused = value; Monitor.PulseAll(gate); } } }
+        /// How long the window took for the last frame, in seconds. It gets the next one after at least twice as long: a slow PC shows
+        /// fewer frames, but still has time for the mouse.
+        public double Took { set { lock (gate) gap = Math.Max(.03, Math.Min(.25, 2 * value)); } }
         /// It couldn't be read any further.
         public bool Failed { get { lock (gate) return failed; } }
 
@@ -591,7 +595,7 @@ namespace PartySoundboard
                 }
                 Give(film);
                 bool held = false;
-                double end;
+                double end, apart;
                 lock (gate)
                 {
                     // (there may also be nothing at all from there on, in a damaged file)
@@ -599,12 +603,13 @@ namespace PartySoundboard
                     if (stop) return;
                     if (done != asked) continue;
                     end = Math.Min(to, film.Seconds);
+                    apart = gap;
                 }
                 if (held) start();
-                // the next one that isn't over yet, and no more than 30 a second
+                // the next one that isn't over yet, and not too soon
                 double shown = film.At;
                 bool more;
-                while ((more = film.Next() && film.At < end) && (film.At < shown + .03 || film.Until <= time()))
+                while ((more = film.Next() && film.At < end) && (film.At < shown + apart || film.Until <= time()))
                     if (time() - film.At > .25) { start(); break; } // a slow PC, or a large video: slower then, not in jumps
                 if (Wait(done, (more ? film.At : Math.Max(Math.Min(end, film.Until), shown + .1)) - time()) && !more) clock.Reset(); // from the beginning again
             }

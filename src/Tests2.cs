@@ -461,11 +461,14 @@ namespace PartySoundboard
             foreach (string n in new[] { "50% #1 a+b&c.mp4", "%20 \u00C4rger \u65E5\u672C.mp4" }) { File.Copy(Video("a.mp4"), Path.Combine(dir, n)); open(Path.Combine(dir, n)); Ok("video: called " + n + ": " + why, film != null); }
             // damaged ones: what can be read is used
             byte[] whole = File.ReadAllBytes(Video("big.mp4")), torn = (byte[])whole.Clone(), junk = new byte[40000]; new Random(1).NextBytes(junk); junk.CopyTo(torn, 60000);
-            foreach (var x in new Dictionary<string, byte[]> { { "half.mp4", whole.Take(whole.Length * 6 / 10).ToArray() }, { "torn.mp4", torn }, { "half.mkv", File.ReadAllBytes(Video("nolength.mkv")).Take(4000).ToArray() } })
+            foreach (var x in new Dictionary<string, byte[]> { { "half.mp4", File.ReadAllBytes(Video("a.mp4")).Take(5400).ToArray() }, { "torn.mp4", torn }, { "half.mkv", File.ReadAllBytes(Video("nolength.mkv")).Take(4000).ToArray() } })
             {
                 string bad = Path.Combine(dir, x.Key); File.WriteAllBytes(bad, x.Value); open(bad); byte[] some = null, little = null; double upTo = 0; if (film != null) InMta(() => { some = film.Make(new RectangleF(0, 0, 100, 100), 0, Math.Min(10, film.Seconds), q => { }, () => false, out little); using (var v = film.Open()) { v.Go(film.Seconds - .1); upTo = v.At; } });
                 var made = LargePicture.Read(some); Console.WriteLine("  " + x.Key + ": " + (film == null ? why : film.Seconds + " s, " + (made == null ? 0 : made.Frames) + " frames, up to " + upTo)); Ok("video: damaged, " + x.Key, film != null && made != null && made.Frames > 20 && little != null);
             }
+
+            // one whose list of frames was at its end, which is gone: nobody can read that
+            File.WriteAllBytes(Path.Combine(dir, "noindex.mp4"), whole.Take(whole.Length / 2).ToArray()); open(Path.Combine(dir, "noindex.mp4")); Ok("video: damaged, without its index: " + why, film == null && why == "That isn't a picture or a video that Windows can read.");
 
             // cut: two seconds around the change
             open(Video("a.mp4")); byte[] big = null, small = null; var middle = new RectangleF(70, 0, 180, 180); var told = new List<int>(); InMta(() => big = film.Make(middle, 2, 4, told.Add, () => false, out small)); var p = LargePicture.Read(big);
@@ -813,7 +816,7 @@ namespace PartySoundboard
                     f.Rescale(k); string at = (int)Math.Round(k * 100) + "%";
                     foreach (string what in Converter.HasWindowsDecoders ? new[] { "room", "settings", "cutting", "video" } : new[] { "room", "settings", "cutting" })
                     {
-                        if (what == "cutting") f.CutPicture(big); else if (what == "video") { Portrait.Calm = false; f.CutPicture(Video("big.mp4")); PumpUntil(() => All(f).OfType<Cropper>().Any(c => c.When != null && c.When.At > .5), 10000); } else f.ShowPage(what == "room" ? 0 : 2);
+                        if (what == "cutting") f.CutPicture(big); else if (what == "video") { Portrait.Calm = false; f.CutPicture(Video("big.mp4")); PumpUntil(() => All(f).OfType<Cropper>().Any(c => c.When != null && c.When.At > .5), 10000); double slow = 0; for (int i = 0; i < 60; i++) { var one = System.Diagnostics.Stopwatch.StartNew(); Pump(); slow = Math.Max(slow, one.Elapsed.TotalMilliseconds); } Console.WriteLine("  playing at " + at + ": the window is busy for " + (int)slow + " ms at most"); Ok("video: the window has time for the mouse at " + at + ": " + (int)slow, slow < 1000); } else f.ShowPage(what == "room" ? 0 : 2);
                         PumpFor(30); foreach (var t in TooLong(f)) Ok("text fits (faces, " + what + ", " + at + "): " + t, false); foreach (var t in Covered(f)) Ok("faces, " + what + ", " + at + ", " + t, false);
                         if (pictures != null && k <= 2) SavePage(f, Path.Combine(pictures, "faces " + what + " " + (int)Math.Round(k * 100) + ".png"));
                         if (what != "room") continue;
