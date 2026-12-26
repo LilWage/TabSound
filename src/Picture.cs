@@ -880,9 +880,14 @@ namespace PartySoundboard
             var f = player == null ? null : player.Take();
             if (f == null) return;
             if (gone || busy) { f.Picture.Dispose(); return; }
+            var took = System.Diagnostics.Stopwatch.StartNew();
             view.Photo = f.Picture;
             if (when != null) when.At = f.At;
             Preview(f.Part == view.Part ? f.Small : view.Cut());
+            card.Update(); // draws it now, with everything in it
+            view.Update();
+            if (when != null) when.Update();
+            player.Took = took.Elapsed.TotalSeconds;
         }
 
         void Preview(byte[] small)
