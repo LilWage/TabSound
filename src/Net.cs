@@ -245,7 +245,11 @@ namespace PartySoundboard
         public SoundRef Large;
         public bool Direct, Owner;
         public int Rtt, Presses, Match;
+        public RelayReason Reason;
     }
+
+    /// Why a friend isn't connected directly, as far as this PC can tell.
+    public enum RelayReason { None, WeHide, TheyHide, Trying, WeFindNothing, TheyFindNothing, StrictRouter, Blocked }
 
     /// The network side: one UDP socket for direct traffic, the relay for introductions.
     public partial class Net : IDisposable
@@ -344,6 +348,7 @@ namespace PartySoundboard
         public int DoorMs = 20000;
         volatile bool asking;    // the first answer counts
         IPEndPoint stunFrom;     // who answered: to another server, some routers show another door
+        volatile bool strict;    // our router has another door for everyone we talk to: friends can't know theirs
         int unanswered, moves;   // questions in a row; how often we told friends about another door
         bool moved;              // friends don't know our newest address yet. Belongs to `gate`
         DateTime movedAt = DateTime.MinValue;
@@ -665,13 +670,57 @@ namespace PartySoundboard
 
         void Tell(News n) { if (n.Match || n.Total) Started(null, false, n.Total); }
 
+        /// Call it inside `gate`.
+        RelayReason ReasonOf(Peer p)
+        {
+            if (Directly(p)) return RelayReason.None;
+            if (NoDirect) return RelayReason.WeHide;
+            double tried = (DateTime.UtcNow - p.TryingSince).TotalSeconds;
+            if (p.Pub == null && p.Lan == null) return tried < 5 ? RelayReason.Trying : RelayReason.TheyHide; // (at first we may not have heard of an address yet)
+            if (tried < TryingFor) return RelayReason.Trying;
+            if (Public == null || unanswered > 5) return RelayReason.WeFindNothing;
+            if (p.Pub == null) return RelayReason.TheyFindNothing;
+            return strict ? RelayReason.StrictRouter : RelayReason.Blocked;
+        }
+
+        public int TryingFor = 20; // seconds; it usually takes one or two
+
+        /// Knocks at this friend's door again, as when they came in. Costs nothing on the relay, unless our address is another one by
+        /// now. False if that makes no sense: hidden, connected, or tried a moment ago.
+        public bool TryAgain(string id)
+        {
+            lock (gate)
+            {
+                Peer p;
+                if (NoDirect || !peers.TryGetValue(id, out p) || Directly(p) || (DateTime.UtcNow - p.TryingSince).TotalSeconds < TryingFor / 2.0) return false;
+                p.TryingSince = DateTime.UtcNow;
+                p.LastHiMs = -100000;
+            }
+            if (RelayBase != "memory") ThreadPool.QueueUserWorkItem(_ => Renew(true));
+            return true;
+        }
+
+        /// Looks at both our addresses again, the one in this network and the one on the internet.
+        void Renew(bool all)
+        {
+            try
+            {
+                // another Wi-Fi: friends in the same network need the new address there, too
+                var was = Lan;
+                FindLan();
+                if (!Equals(was, Lan)) lock (gate) moved = true;
+                AskAddress(all); // looking up a server can take a while
+            }
+            catch (Exception ex) { Say("Error: " + ex.Message); }
+        }
+
         public List<FriendInfo> Friends()
         {
             var list = new List<FriendInfo>();
             lock (gate)
             {
                 foreach (var p in peers.Values)
-                    list.Add(new FriendInfo { Id = p.Id, Name = p.Name, Picture = p.Picture, Large = p.Large, Direct = Directly(p), Rtt = Directly(p) ? p.Rtt : p.RelayRtt, Presses = Since(p, p.InTotal), Match = Since(p, p.InMatch), Owner = p.Owner });
+                    list.Add(new FriendInfo { Id = p.Id, Name = p.Name, Picture = p.Picture, Large = p.Large, Direct = Directly(p), Rtt = Directly(p) ? p.Rtt : p.RelayRtt, Presses = Since(p, p.InTotal), Match = Since(p, p.InMatch), Owner = p.Owner, Reason = ReasonOf(p) });
             }
             return list.OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase).ToList();
         }
@@ -775,18 +824,7 @@ namespace PartySoundboard
             if ((DateTime.UtcNow - lastStun).TotalMilliseconds > DoorMs)
             {
                 lastStun = DateTime.UtcNow;
-                ThreadPool.QueueUserWorkItem(_ =>
-                {
-                    try
-                    {
-                        // another Wi-Fi: friends in the same network need the new address there, too
-                        var was = Lan;
-                        FindLan();
-                        if (!Equals(was, Lan)) lock (gate) moved = true;
-                        AskAddress(false); // looking up a server can take a while
-                    }
-                    catch (Exception ex) { Say("Error: " + ex.Message); }
-                });
+                ThreadPool.QueueUserWorkItem(_ => Renew(false));
             }
             lock (gate)
             {
@@ -821,7 +859,13 @@ namespace PartySoundboard
             if (Stun.IsResponse(d))
             {
                 var ep = Stun.Parse(d, stunTx);
-                if (ep == null || !asking) return;
+                if (ep == null) return;
+                if (!asking)
+                {
+                    // the other servers answer the same question a little later
+                    if (!from.Equals(stunFrom)) strict = !ep.Equals(Public);
+                    return;
+                }
                 asking = false;
                 unanswered = 0;
                 stunFrom = from;

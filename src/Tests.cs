@@ -548,7 +548,7 @@ namespace PartySoundboard
                 form.PerformLayout();
                 if (args.Contains("slider")) using (var sl = new Slider { Size = new System.Drawing.Size(274, 32), BackColor = System.Drawing.Color.FromArgb(19, 21, 26), Accent = System.Drawing.Color.FromArgb(53, 208, 186), Line = System.Drawing.Color.FromArgb(62, 69, 82), Value = 45 })
                 using (var pic = new System.Drawing.Bitmap(274, 32)) { sl.DrawToBitmap(pic, sl.ClientRectangle); pic.Save("slider.png"); }
-                var all = form.Controls.Cast<System.Windows.Forms.Control>().Where(q => !(q is System.Windows.Forms.Panel) && !(q is Closeup)).ToArray();
+                var all = form.Controls.Cast<System.Windows.Forms.Control>().Where(q => !(q is System.Windows.Forms.Panel) && !(q is Bubble)).ToArray();
                 foreach (var q in all)
                 {
                     Ok("inside: " + q.GetType().Name + " " + q.Text + " " + q.Bounds, form.ClientRectangle.Contains(q.Bounds));

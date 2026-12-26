@@ -273,7 +273,9 @@ namespace PartySoundboard
     public class FriendList : Control
     {
         public const int Row = 36, HeadRow = 24;
-        string[][] rows = new string[0][]; // dot and name, connection, presses, the hash of the picture, presses in this match; or one text
+        // dot and name, connection, presses, the hash of the picture, presses in this match, and of friends why they are on the relay
+        // (a RelayReason) and their id; or one text
+        string[][] rows = new string[0][];
         int top;
         readonly Font small = Look.Body(9f), mono = Look.Mono(9.75f, false), letter = Look.Bold(8.5f);
 
@@ -287,6 +289,10 @@ namespace PartySoundboard
         public Func<string, Portrait> Pictures = hash => null;
         /// The picture under the mouse: where it is, whose, and how to get it; nothing if there is none.
         public event Action<Rectangle, string, Func<Portrait>> Over;
+        /// The "?" under the mouse: where it is, and whose row; null if there is none.
+        public event Action<Rectangle, string[]> Why;
+        public event Action<string[]> WhyClicked;
+        int asked = -1; // the line with that "?"
         static readonly Point Nowhere = new Point(-1, -1);
         Point mouse = Nowhere, left = Nowhere;
         public int TopRow { get { return top; } }
@@ -326,12 +332,38 @@ namespace PartySoundboard
         protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); mouse = Nowhere; Hover(); }
 
         /// Another window is in front now: nothing shows here until the mouse really moves again.
-        public void Forget() { if (mouse != Nowhere) left = mouse; mouse = Nowhere; }
+        public void Forget() { if (mouse != Nowhere) left = mouse; mouse = Nowhere; Ask(-1); }
+
+        public static RelayReason ReasonIn(string[] row) { int n; return row.Length > 6 && int.TryParse(row[5], out n) ? (RelayReason)n : RelayReason.None; }
+
+        /// Where the "?" of a line is; empty if it has none.
+        Rectangle AskAt(Graphics g, int line)
+        {
+            if (line < 0 || line >= Visible1 || top + line >= rows.Length || ReasonIn(rows[top + line]) == RelayReason.None) return Rectangle.Empty;
+            string kind, delay;
+            Split(rows[top + line][1], out kind, out delay);
+            int w = Look.Units(Width), x = (int)(w * .36) + 14 + Look.Width(g, kind, Font) + 7;
+            return x + 16 > (int)(w * .60) ? Rectangle.Empty : new Rectangle(x, HeadRow + line * Row + (Row - 16) / 2, 16, 16);
+        }
+
+        public Rectangle AskAt(int line) { using (var g = CreateGraphics()) return AskAt(g, line); }
+
+        void Ask(int line)
+        {
+            if (line == asked) return;
+            asked = line;
+            Cursor = line < 0 ? Cursors.Default : Cursors.Hand;
+            Invalidate();
+        }
 
         void Hover()
         {
+            int x = Look.Units(mouse.X), y = Look.Units(mouse.Y), on = mouse == Nowhere || y < HeadRow ? -1 : (y - HeadRow) / Row;
+            var ask = on < 0 ? Rectangle.Empty : AskAt(on);
+            Ask(!ask.IsEmpty && Rectangle.Inflate(ask, 5, 7).Contains(x, y) ? on : -1);
+            if (Why != null) Why(ask, asked < 0 ? null : rows[top + asked]);
             if (Over == null) return;
-            int x = Look.Units(mouse.X), y = Look.Units(mouse.Y), line = mouse == Nowhere || x < 0 || x > 30 || y < HeadRow ? -1 : (y - HeadRow) / Row;
+            int line = x < 0 || x > 30 ? -1 : on;
             if (line < 0 || line >= Visible1 || top + line >= rows.Length || rows[top + line].Length < 4) Over(Rectangle.Empty, "", null);
             else Over(FaceAt(line), rows[top + line][0].Substring(1), PictureOf(rows[top + line][3]));
         }
@@ -351,6 +383,7 @@ namespace PartySoundboard
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
+            if (asked >= 0 && top + asked < rows.Length) { if (e.Button == MouseButtons.Left && WhyClicked != null) WhyClicked(rows[top + asked]); return; }
             int x = Look.Units(Width - e.X), y = Look.Units(e.Y);
             if (x <= 12 && y > HeadRow) ScrollBy(y < (Look.Units(Height) + HeadRow) / 2 ? -1 : 1); // on the bar
         }
@@ -396,6 +429,13 @@ namespace PartySoundboard
                 if (!me && direct) using (var dot = new SolidBrush(Look.Good)) g.FillEllipse(dot, c1, dy, 8, 8);
                 else if (!me) using (var ring = new Pen(Look.Warn, 2)) g.DrawEllipse(ring, c1 + 1, dy + 1, 6, 6);
                 Look.Draw(g, kind, Font, new Rectangle(c1 + (me ? 0 : 14), y, c2 - c1 - 14, Row), c, f);
+                var ask = AskAt(g, i);
+                if (!ask.IsEmpty)
+                {
+                    Color q = i == asked ? Look.Fg : Look.Warn;
+                    using (var p = new Pen(q, 1.5f)) g.DrawEllipse(p, ask.X + 1, ask.Y + 1, 14, 14);
+                    Look.Draw(g, "?", small, ask, q, f | TextFormatFlags.HorizontalCenter);
+                }
                 Look.Draw(g, delay, mono, new Rectangle(c2, y, c3 - c2 - 8, Row), delay == "–" ? Look.Dim : Look.Fg, f | TextFormatFlags.Right);
                 int n;
                 int.TryParse(t[4], out n);
@@ -441,6 +481,17 @@ namespace PartySoundboard
                     }
                 }
 
+                /// Why somebody is on the relay, and what helps.
+                public override string Description
+                {
+                    get
+                    {
+                        var rows = parent.list.rows;
+                        var says = i >= rows.Length ? null : WhyCard.Explain(ReasonIn(rows[i]), rows[i][0].Substring(1));
+                        return says == null ? null : string.Join(" ", says);
+                    }
+                }
+
                 public override Rectangle Bounds
                 {
                     get { var l = parent.list; return Shown ? l.RectangleToScreen(new Rectangle(0, Look.Px(HeadRow + (i - l.top) * Row), l.Width, Look.Px(Row))) : Rectangle.Empty; }
@@ -466,6 +517,7 @@ namespace PartySoundboard
         Card recent;
         RoundButton btnPast;
         readonly Closeup closeup = new Closeup();
+        readonly WhyCard why = new WhyCard();
         readonly System.Windows.Forms.Timer frames = new System.Windows.Forms.Timer { Interval = 40 }; // for pictures that move
         long drawnAt;
         readonly Binding[] keys = Enumerable.Range(0, SoundsWindow.Rows).Select(_ => new Binding()).ToArray();
@@ -598,7 +650,7 @@ namespace PartySoundboard
             cfg.Trouble = () => Status(cfg.Unread ? "Your settings couldn't be read. Restart the app." : "Settings couldn't be saved: the file is in use.", true);
             if (cfg.Unread) cfg.Trouble();
             Look.Changed += Recolour;
-            Deactivate += (s, e) => { away = true; if (cropper != null) cropper.Paused = true; sounds.Stop(); StopMatchKey(); lstFriends.Forget(); feed.Forget(); rail.Forget(); closeup.Away(); frames.Stop(); };
+            Deactivate += (s, e) => { away = true; if (cropper != null) cropper.Paused = true; sounds.Stop(); StopMatchKey(); lstFriends.Forget(); feed.Forget(); rail.Forget(); closeup.Away(); why.Away(); frames.Stop(); };
             // pictures move only while the window is in front or the mouse is on one, so that a game keeps the PC to itself
             Activated += (s, e) => { away = false; Portrait.Calm = !Look.Moves; frames.Start(); if (cropper != null) cropper.Paused = false; };
             closeup.VisibleChanged += (s, e) => { if (closeup.Visible) frames.Start(); else if (ActiveForm != this) frames.Stop(); };
@@ -672,6 +724,7 @@ namespace PartySoundboard
             rail.Over += (at, who, face) => Closer(rail, at, who, face);
             Controls.Add(rail);
             Controls.Add(closeup);
+            Controls.Add(why);
 
             // the page's name, and next to it what just happened
             lblTitle = Look.Line(80, 13, 120, 30, 13.5f, Look.Head);
@@ -780,6 +833,8 @@ namespace PartySoundboard
             var people = new Card(16, 132, 565, 214, "People");
             lstFriends = new FriendList { Location = new Point(8, 34), Size = new Size(549, FriendList.HeadRow + 4 * FriendList.Row + 4), ForeColor = Look.Fg, Font = Look.Body(9.75f), AccessibleName = "People in the room", Pictures = FaceOf };
             lstFriends.Over += (at, who, face) => Closer(lstFriends, at, who, face);
+            lstFriends.Why += ShowWhy;
+            lstFriends.WhyClicked += TryDirectly;
             people.Controls.Add(lstFriends);
             // for whoever made the room: everyone's match counter back to 0, also with a key during a game
             btnMatchKey = Look.Btn("", MatchX - 8 - 124, 5, 124, 26, false);
@@ -1013,6 +1068,7 @@ namespace PartySoundboard
             }
             StopMatchKey();
             closeup.Away();
+            why.Away();
             var open = cropper;
             cropper = null;
             opening++;
@@ -1159,6 +1215,7 @@ namespace PartySoundboard
         public void SetPicture(byte[] b, byte[] large = null)
         {
             closeup.Away();
+            why.Away();
             bool saved = album.SetMine(b, large);
             net.SetPicture(album.MyHash, album.MyLarge);
             rail.Face = album.Mine;
@@ -1206,6 +1263,24 @@ namespace PartySoundboard
         }
 
         public Closeup Closeup { get { return closeup; } }
+        public WhyCard Why { get { return why; } }
+
+        /// The mouse is on the "?" of a friend who is connected through the relay, or no longer on one.
+        void ShowWhy(Rectangle at, string[] row)
+        {
+            var reason = row == null ? RelayReason.None : FriendList.ReasonIn(row);
+            var says = row == null ? null : WhyCard.Explain(reason, row[0].Substring(1));
+            if (says == null) { why.Away(); return; }
+            for (Control k = lstFriends; k != null && k != this; k = k.Parent) at.Offset(Look.At(k).Location);
+            why.Show(at, row[0].Substring(1), says[0], says[1], WhyCard.CanTry(reason), new Size(Wide, High));
+        }
+
+        void TryDirectly(string[] row)
+        {
+            if (!WhyCard.CanTry(FriendList.ReasonIn(row)) || !net.TryAgain(row[6])) return;
+            Status("Trying to reach " + row[0].Substring(1) + " directly…", false);
+            RefreshFriends();
+        }
 
         /// A friend's picture for the list; asks them for it if it isn't here yet.
         string Seen(FriendInfo f)
@@ -1433,6 +1508,7 @@ namespace PartySoundboard
         void ShowPast(bool on)
         {
             closeup.Away();
+            why.Away();
             past.Visible = on;
             feed.Visible = !on;
             recent.Title = recent.AccessibleName = on ? "Past matches" : "Recent plays";
@@ -1536,7 +1612,7 @@ namespace PartySoundboard
                 var back = net.RelayBack;
                 rows.Add(new[] { "●" + Net.Clean(net.Name), "you", net.Presses.ToString(), album.MyHash, net.Match.ToString() });
                 foreach (var f in list)
-                    rows.Add(new[] { (f.Direct ? "●" : "○") + f.Name, f.Direct ? "direct" + Delay(f) : back != null ? "relay back " + back.Value.ToString("HH:mm") : "through the relay" + Delay(f), f.Presses.ToString(), Seen(f), f.Match.ToString() });
+                    rows.Add(new[] { (f.Direct ? "●" : "○") + f.Name, f.Direct ? "direct" + Delay(f) : back != null ? "relay back " + back.Value.ToString("HH:mm") : "through the relay" + Delay(f), f.Presses.ToString(), Seen(f), f.Match.ToString(), ((int)f.Reason).ToString(), f.Id });
                 if (list.Count == 0) rows.Add(new[] { back != null ? "Friends show up when the relay is back, at " + back.Value.ToString("HH:mm") + "." : "Waiting for friends to join… Send them the code above." });
             }
             lstFriends.ShowRows(rows.ToArray());
@@ -1922,9 +1998,11 @@ namespace PartySoundboard
         /// Only now it is sure: before, another program can still stop Windows from shutting down, and then this one goes on.
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
-            sounds.StopRecording();
+            // saying goodbye to friends can take a second or two: not in front of the person, as a window that hangs
             tray.Visible = false;
             tray.Dispose();
+            Hide();
+            sounds.StopRecording();
             uiTimer.Stop();
             frames.Stop();
             net.Dispose();
