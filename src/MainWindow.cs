@@ -598,9 +598,9 @@ namespace PartySoundboard
             cfg.Trouble = () => Status(cfg.Unread ? "Your settings couldn't be read. Restart the app." : "Settings couldn't be saved: the file is in use.", true);
             if (cfg.Unread) cfg.Trouble();
             Look.Changed += Recolour;
-            Deactivate += (s, e) => { if (cropper != null) cropper.Paused = true; sounds.Stop(); StopMatchKey(); lstFriends.Forget(); feed.Forget(); rail.Forget(); closeup.Away(); frames.Stop(); };
+            Deactivate += (s, e) => { away = true; if (cropper != null) cropper.Paused = true; sounds.Stop(); StopMatchKey(); lstFriends.Forget(); feed.Forget(); rail.Forget(); closeup.Away(); frames.Stop(); };
             // pictures move only while the window is in front or the mouse is on one, so that a game keeps the PC to itself
-            Activated += (s, e) => { Portrait.Calm = !Look.Moves; frames.Start(); if (cropper != null) cropper.Paused = false; };
+            Activated += (s, e) => { away = false; Portrait.Calm = !Look.Moves; frames.Start(); if (cropper != null) cropper.Paused = false; };
             closeup.VisibleChanged += (s, e) => { if (closeup.Visible) frames.Start(); else if (ActiveForm != this) frames.Stop(); };
             frames.Tick += (s, e) => MovePictures();
             Activated += (s, e) => Ui(() => { if (dpi != 0 && Look.Dpi(this) != dpi && WindowState == FormWindowState.Normal) Suit(Look.Dpi(this), Screen.FromControl(this).WorkingArea); }); // changed while it was minimized
@@ -645,7 +645,7 @@ namespace PartySoundboard
                 RefreshOffers();
                 ShowRelay();
                 if (feed.Count > 0 && feed.Visible) feed.Invalidate(); // "12 s ago"
-                if (status != "" && (DateTime.Now - statusAt).TotalSeconds > 6) { status = ""; ShowStatus(); }
+                if (status != "" && status != Opening && (DateTime.Now - statusAt).TotalSeconds > 6) { status = ""; ShowStatus(); }
                 if (answerUntil != DateTime.MinValue && DateTime.UtcNow > answerUntil && !updating) ShowUpdate();
                 if (!local && screenshot == null && (DateTime.UtcNow - lastCheck).TotalHours > 12) CheckUpdate(false);
             };
@@ -1016,7 +1016,7 @@ namespace PartySoundboard
             var open = cropper;
             cropper = null;
             opening++;
-            if (status == "Opening the video…") status = "";
+            if (status == Opening) status = "";
             page = i;
             for (int k = 0; k < pages.Length; k++) pages[k].Visible = k == i;
             rail.Chosen = i;
@@ -1105,7 +1105,9 @@ namespace PartySoundboard
                 if (d.ShowDialog(this) == DialogResult.OK) CutPicture(d.FileName);
         }
 
-        int opening; // goes up with each file and each page: a video that is ready later isn't wanted any more
+        const string Opening = "Opening the video…";
+        volatile int opening; // goes up with each file and each page: a video that is ready later isn't wanted any more
+        bool away;            // another window is in front
 
         /// Opens a photo, a GIF or a video, to choose the part of it that friends see.
         public void CutPicture(string file)
@@ -1124,12 +1126,12 @@ namespace PartySoundboard
         {
             ShowPage(2);
             int mine = ++opening;
-            Status("Opening the video…", false);
+            Status(Opening, false);
             FilmFile.Apart(() =>
             {
                 Bitmap first;
                 string why;
-                var film = FilmFile.OfVideo(file, out first, out why);
+                var film = FilmFile.OfVideo(file, () => mine != opening, out first, out why);
                 Ui(() =>
                 {
                     if (mine == opening && film != null) { Cut(first, film); return; }
@@ -1142,7 +1144,7 @@ namespace PartySoundboard
         void Cut(Bitmap photo, FilmFile film)
         {
             ShowPage(2);
-            cropper = new Cropper(photo, film, Net.Clean(cfg.Name), Look.At(pages[2]));
+            cropper = new Cropper(photo, film, Net.Clean(cfg.Name), Look.At(pages[2])) { Paused = away };
             cropper.Used += (small, large) => { ShowPage(2); SetPicture(small, large); };
             cropper.Cancelled += () => ShowPage(2);
             Controls.Add(cropper);

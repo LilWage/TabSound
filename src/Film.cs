@@ -28,7 +28,7 @@ namespace PartySoundboard
         public Size Shown;    // how large its frames are while it is being cut
         public double Seconds;
 
-        public Film Open() { return Gif != null ? (Film)new GifFilm(Gif, Shown) : Converter.OpenVideo(Video); }
+        public Film Open() { return Gif != null ? (Film)new GifFilm(Gif, Shown) : Converter.OpenVideo(Video, false, Seconds); }
 
         /// What Picture.Open found to be a GIF that moves. `shown`: the size of its beginning there.
         public static FilmFile OfGif(byte[] gif, Size shown)
@@ -36,14 +36,14 @@ namespace PartySoundboard
             using (var g = new GifFilm(gif, shown)) return new FilmFile { Gif = gif, Shown = shown, Seconds = g.Seconds };
         }
 
-        /// Null, and why, if Windows can't play it. Takes a while: not for the window's thread.
-        public static FilmFile OfVideo(string path, out Bitmap first, out string why)
+        /// Null, and why, if Windows can't play it. Takes a while, until `enough` says so: not for the window's thread.
+        public static FilmFile OfVideo(string path, Func<bool> enough, out Bitmap first, out string why)
         {
             first = null;
             why = null;
             try
             {
-                using (var v = Converter.OpenVideo(path))
+                using (var v = Converter.OpenVideo(path, false, 0, enough))
                 {
                     first = v.Show();
                     return new FilmFile { Video = path, Shown = v.Shown, Seconds = v.Seconds };
@@ -80,6 +80,7 @@ namespace PartySoundboard
         {
             using (var film = Open())
             {
+                film.Enough = stop;
                 film.Go(from);
                 small = film.Cut(part, Picture.Side);
                 if (Gif != null) return LargePicture.FromGif(Gif, part, Shown.Width, from, to);
@@ -120,6 +121,9 @@ namespace PartySoundboard
         /// From when to when the present frame shows, in seconds.
         public double At { get; protected set; }
         public double Until { get; protected set; }
+        /// Asked while it looks for a frame, which can take long: it gives up when that says so.
+        public Func<bool> Enough;
+        protected bool Stopped { get { return Enough != null && Enough(); } }
 
         /// To the next frame. False if this is the last one.
         public abstract bool Next();
@@ -183,7 +187,8 @@ namespace PartySoundboard
 
     public static partial class Converter
     {
-        public static Film OpenVideo(string path, bool better = false) { return new Video(path, better); }
+        /// `seconds`: how long it is, if that is known.
+        public static Film OpenVideo(string path, bool better = false, double seconds = 0, Func<bool> enough = null) { return new Video(path, better, seconds, enough); }
 
         /// A video, as Windows reads it.
         class Video : Film
@@ -210,12 +215,16 @@ namespace PartySoundboard
             Shot type, now, coming;
             int turn; // how far it has to be turned to the right
             string kind = "";
+            bool refused; // Windows has no decoder for it
+            bool broken;  // it can't be read any further
             byte[] raw = new byte[0];
 
-            public Video(string path, bool better)
+            public Video(string path, bool better, double seconds, Func<bool> enough)
             {
                 this.path = path;
                 this.better = better;
+                Seconds = seconds;
+                Enough = enough;
                 Start();
                 try { Begin(); }
                 catch (Exception)
@@ -228,15 +237,19 @@ namespace PartySoundboard
                     catch (Exception)
                     {
                         Close();
-                        if (kind != "") throw new InvalidDataException("Windows can't play this kind of video (" + kind + "). An mp4 with H.264 works.");
+                        if (refused && kind != "") throw new InvalidDataException("Windows can't play this kind of video (" + kind + "). An mp4 with H.264 works.");
                         throw;
                     }
                 }
                 if (Seconds > 0) return;
                 // some files don't say how long they are: then only their first half minute can be used
-                while (At < 30 && Next()) { }
-                Seconds = Until;
-                Go(0);
+                try
+                {
+                    while (At < 30 && !Stopped && Next()) { }
+                    Seconds = Until;
+                    Go(0);
+                }
+                catch (Exception) { Close(); throw; }
             }
 
             void Begin()
@@ -266,14 +279,17 @@ namespace PartySoundboard
                     Check(MFCreateMediaType(out want));
                     Check(want.SetGUID(ref Major, ref Pictures));
                     Check(want.SetGUID(ref Sub, ref Rgb));
+                    refused = true;
                     Check(r.SetCurrentMediaType(First, IntPtr.Zero, want));
+                    refused = false;
                     ReadType();
                 }
                 finally { Free(want); Free(native); Free(how); }
+                broken = false;
                 coming = Read();
                 if (!Next()) throw new InvalidDataException("There is no picture in that video.");
-                // Windows may have turned it already
-                if (turn % 180 != 0 && nw != nh && (nw > nh) != (now.Seen.Width > now.Seen.Height)) turn = 0;
+                // that other way turns it already
+                if (better && (turn == 180 || nw == nh || (nw > nh) != (now.Seen.Width > now.Seen.Height))) turn = 0;
                 if (Shown.IsEmpty) using (var b = Show()) Shown = b.Size;
             }
 
@@ -311,8 +327,7 @@ namespace PartySoundboard
                     int stream, flags;
                     long time;
                     IMFSample s;
-                    Check(r.ReadSample(First, 0, out stream, out flags, out time, out s));
-                    if ((flags & 1) != 0) { Free(s); return null; } // it can't be read any further
+                    if (r.ReadSample(First, 0, out stream, out flags, out time, out s) < 0 || (flags & 1) != 0) { broken = true; Free(s); return null; } // damaged: what came before is good
                     if ((flags & 0x20) != 0) ReadType();
                     if (s != null) return new Shot { Sample = s, At = time / 1e7, Wide = type.Wide, Height = type.Height, Stride = type.Stride, Seen = type.Seen };
                     if ((flags & 2) != 0) return null;
@@ -327,7 +342,7 @@ namespace PartySoundboard
                 coming = null; // (if reading fails)
                 coming = Read();
                 At = now.At;
-                Until = coming != null ? coming.At : Math.Max(Seconds, At + .04);
+                Until = coming != null ? coming.At : broken ? At + .04 : Math.Max(Seconds, At + .04);
                 return true;
             }
 
@@ -346,10 +361,11 @@ namespace PartySoundboard
                     var to = new Variant { Type = 20, Value = (long)(Math.Max(0, t) * 1e7) };
                     var none = Guid.Empty;
                     // it goes on from a little before that; a file that can't do it is read from its beginning
+                    broken = false;
                     if (r.SetCurrentPosition(ref none, ref to) >= 0) { coming = Read(); Next(); }
                     if (now == null) { Close(); Begin(); }
                 }
-                while (Until <= t && Next()) { }
+                while (Until <= t && !Stopped && Next()) { }
             }
 
             /// The present frame, with each k by k of its pixels made into one.
@@ -528,8 +544,24 @@ namespace PartySoundboard
 
         void Work()
         {
-            try { using (var film = file.Open()) Show(film); }
-            catch (Exception) { lock (gate) failed = true; } // the last frame stays
+            while (true)
+            {
+                int tried;
+                lock (gate) tried = asked;
+                try
+                {
+                    using (var film = file.Open()) Show(film);
+                    return;
+                }
+                catch (Exception) { }
+                // the last frame stays, until another part is chosen: that one may be good
+                lock (gate)
+                {
+                    failed = true;
+                    while (!stop && asked == tried) Monitor.Wait(gate);
+                    if (stop) return;
+                }
+            }
         }
 
         void Show(Film film)
@@ -539,6 +571,9 @@ namespace PartySoundboard
             var clock = new Stopwatch();
             Func<double> time = () => zero + clock.Elapsed.TotalSeconds;
             Action start = () => { zero = film.At; clock.Restart(); };
+            var looking = new Stopwatch();
+            // while the line is pulled, each new place is shown; but no long search for one that isn't wanted any more
+            film.Enough = () => { lock (gate) return stop || (done != asked && looking.ElapsedMilliseconds > 400); };
             while (true)
             {
                 lock (gate)
@@ -546,13 +581,21 @@ namespace PartySoundboard
                     if (stop) return;
                     if (done != asked) { done = asked; begin = from; clock.Reset(); }
                 }
-                if (!clock.IsRunning) { film.Go(begin); zero = begin; clock.Restart(); }
+                if (!clock.IsRunning)
+                {
+                    looking.Restart();
+                    film.Go(begin);
+                    if (film.Until <= begin && film.Enough()) { clock.Reset(); continue; }
+                    zero = begin;
+                    clock.Restart();
+                }
                 Give(film);
                 bool held = false;
                 double end;
                 lock (gate)
                 {
-                    while ((paused || Portrait.Calm) && !stop && done == asked) { held = true; Monitor.Wait(gate); }
+                    // (there may also be nothing at all from there on, in a damaged file)
+                    while ((paused || Portrait.Calm || film.Until <= begin) && !stop && done == asked) { held = true; Monitor.Wait(gate); }
                     if (stop) return;
                     if (done != asked) continue;
                     end = Math.Min(to, film.Seconds);
@@ -563,7 +606,7 @@ namespace PartySoundboard
                 bool more;
                 while ((more = film.Next() && film.At < end) && (film.At < shown + .03 || film.Until <= time()))
                     if (time() - film.At > .25) { start(); break; } // a slow PC, or a large video: slower then, not in jumps
-                if (Wait(done, (more ? film.At : Math.Max(end, shown + .1)) - time()) && !more) clock.Reset(); // from the beginning again
+                if (Wait(done, (more ? film.At : Math.Max(Math.Min(end, film.Until), shown + .1)) - time()) && !more) clock.Reset(); // from the beginning again
             }
         }
 
